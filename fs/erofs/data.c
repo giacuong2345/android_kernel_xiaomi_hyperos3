@@ -225,6 +225,21 @@ submit_bio_retry:
 		if (err)
 			goto err_out;
 
+		/*
+		 * chunk-based mapping returns the extent from the chunk start;
+		 * advance it to the requested block for the raw read path.
+		 */
+		if ((map.m_flags & EROFS_MAP_MAPPED) &&
+		    map.m_la < blknr_to_addr(current_block)) {
+			erofs_off_t delta = blknr_to_addr(current_block) -
+					    map.m_la;
+
+			map.m_la += delta;
+			map.m_pa += delta;
+			map.m_plen -= delta;
+			map.m_llen -= delta;
+		}
+
 		/* zero out the holed page */
 		if (!(map.m_flags & EROFS_MAP_MAPPED)) {
 			zero_user_segment(page, 0, PAGE_SIZE);
@@ -399,8 +414,9 @@ static sector_t erofs_bmap(struct address_space *mapping, sector_t block)
 			return 0;
 	}
 
-	if (!erofs_map_blocks(inode, &map, EROFS_GET_BLOCKS_RAW))
-		return erofs_blknr(map.m_pa);
+	if (!erofs_map_blocks(inode, &map, EROFS_GET_BLOCKS_RAW) &&
+	    (map.m_flags & EROFS_MAP_MAPPED))
+		return erofs_blknr(map.m_pa + blknr_to_addr(block) - map.m_la);
 
 	return 0;
 }
