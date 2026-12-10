@@ -4,12 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       device:
-        description: 'Target Device Code (private = use the BUILD_DEVICE repository secret)'
+        description: 'Target Device Code'
         required: true
-        default: 'private'
+        default: 'cas'
         type: choice
         options:
-          - private
           - alioth
           - apollo
           - cas
@@ -59,23 +58,6 @@ jobs:
     runs-on: ubuntu-24.04
     
     steps:
-    - name: Resolve Device
-      env:
-        INPUT_DEVICE: ${{ github.event.inputs.device }}
-        SECRET_DEVICE: ${{ secrets.BUILD_DEVICE }}
-      run: |
-        DEVICE="$INPUT_DEVICE"
-        if [ "$DEVICE" = "private" ]; then
-          DEVICE="$SECRET_DEVICE"
-          if [ -z "$DEVICE" ]; then
-            echo "::error::Device 'private' needs the BUILD_DEVICE repository secret (Settings > Secrets and variables > Actions)."
-            exit 1
-          fi
-        fi
-        # Keep the device code out of the public logs.
-        echo "::add-mask::$DEVICE"
-        echo "BUILD_DEVICE=$DEVICE" >> "$GITHUB_ENV"
-
     - name: Checkout Repository
       uses: actions/checkout@v7
       with:
@@ -126,7 +108,7 @@ jobs:
       run: |
         chmod +x build_kernel.sh
         
-        ARGS="$BUILD_DEVICE"
+        ARGS="${{ github.event.inputs.device }}"
         
         if [ "${{ github.event.inputs.ksu }}" == "true" ]; then
           ARGS="$ARGS ksu"
@@ -150,12 +132,6 @@ jobs:
         
         echo "Executing command: ./build_kernel.sh $ARGS"
         ./build_kernel.sh $ARGS
-
-        # Drop the device code from the zip name.
-        for f in TanpaNama_*.zip; do
-          [ -e "$f" ] || continue
-          mv "$f" "${f//_${BUILD_DEVICE}_/_}"
-        done
 
     - name: Read BakaSU Version
       id: bakasu
