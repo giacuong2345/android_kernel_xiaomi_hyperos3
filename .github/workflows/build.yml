@@ -1,0 +1,180 @@
+name: Build Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: 'Target Device Code (private = use the BUILD_DEVICE repository secret)'
+        required: true
+        default: 'private'
+        type: choice
+        options:
+          - private
+          - alioth
+          - apollo
+          - cas
+          - cmi
+          - dagu
+          - elish
+          - enuma
+          - lmi
+          - munch
+          - pipa
+          - psyche
+          - thyme
+          - umi
+      ksu:
+        description: 'Enable KernelSU (BakaSU)'
+        required: true
+        type: boolean
+        default: true
+      droidspaces:
+        description: 'Enable Droidspaces (LXC/Docker) support'
+        required: true
+        type: boolean
+        default: false
+      gpuoc:
+        description: 'GPU overclock (820 MHz NOM_L3 + 670 MHz)'
+        required: true
+        type: boolean
+        default: true
+      gpufloor:
+        description: 'GPU low-power floor level (257 MHz MIN_SVS)'
+        required: true
+        type: boolean
+        default: true
+      target_os:
+        description: 'Target OS'
+        required: true
+        type: choice
+        default: 'miui'
+        options:
+          - aosp
+          - miui
+          - both
+
+jobs:
+  build-kernel:
+    name: Build ${{ github.event.inputs.device }} | KSU:${{ github.event.inputs.ksu }} | OS:${{ github.event.inputs.target_os }}
+    runs-on: ubuntu-24.04
+    
+    steps:
+    - name: Resolve Device
+      env:
+        INPUT_DEVICE: ${{ github.event.inputs.device }}
+        SECRET_DEVICE: ${{ secrets.BUILD_DEVICE }}
+      run: |
+        DEVICE="$INPUT_DEVICE"
+        if [ "$DEVICE" = "private" ]; then
+          DEVICE="$SECRET_DEVICE"
+          if [ -z "$DEVICE" ]; then
+            echo "::error::Device 'private' needs the BUILD_DEVICE repository secret (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+        fi
+        # Keep the device code out of the public logs.
+        echo "::add-mask::$DEVICE"
+        echo "BUILD_DEVICE=$DEVICE" >> "$GITHUB_ENV"
+
+    - name: Checkout Repository
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 1
+
+    - name: Set up Environment
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y bc bison build-essential ccache curl flex gawk \
+          git gnupg gperf imagemagick libncurses-dev \
+          lib32readline-dev lib32z1-dev lz4 \
+          libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync \
+          schedtool squashfs-tools xsltproc zip zlib1g-dev python3
+          
+    - name: Cache ccache
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/ccache_mikernel
+        # One cache line per device + target OS + branch, so the next build of
+        # the same branch reuses the objects of the previous one. (A branch can
+        # only read its own caches and those of the default branch.)
+        key: ${{ runner.os }}-kernel-ccache-${{ github.event.inputs.device }}-${{ github.event.inputs.target_os }}-${{ github.ref_name }}-${{ github.run_id }}
+        restore-keys: |
+          ${{ runner.os }}-kernel-ccache-${{ github.event.inputs.device }}-${{ github.event.inputs.target_os }}-${{ github.ref_name }}-
+          ${{ runner.os }}-kernel-ccache-${{ github.event.inputs.device }}-${{ github.event.inputs.target_os }}-
+          ${{ runner.os }}-kernel-ccache-${{ github.event.inputs.device }}-
+
+    - name: Cache AOSP Clang 20 Toolchain
+      id: clang-cache
+      uses: actions/cache@v6
+      with:
+        path: ~/clang
+        key: aosp-clang-r547379-70a12c4fe88940ab2b0e6d763492dffa2f07e15a
+
+    - name: Setup AOSP Clang 20 Toolchain
+      if: steps.clang-cache.outputs.cache-hit != 'true'
+      run: |
+        # AOSP clang-r547379 (Clang 20.0.0), pinned to a fixed commit of
+        # platform/prebuilts/clang/host/linux-x86 so the link never disappears.
+        mkdir -p $HOME/clang
+        cd $HOME/clang
+        wget -q -O clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/70a12c4fe88940ab2b0e6d763492dffa2f07e15a/clang-r547379.tar.gz"
+        tar -xzf clang.tar.gz
+        rm clang.tar.gz
+        ./bin/clang --version
+
+    - name: Run Build Script
+      run: |
+        chmod +x build_kernel.sh
+        
+        ARGS="$BUILD_DEVICE"
+        
+        if [ "${{ github.event.inputs.ksu }}" == "true" ]; then
+          ARGS="$ARGS ksu"
+        fi
+
+        if [ "${{ github.event.inputs.droidspaces }}" == "true" ]; then
+          ARGS="$ARGS droidspaces"
+        fi
+        
+        if [ "${{ github.event.inputs.gpuoc }}" == "true" ]; then
+          ARGS="$ARGS gpuoc"
+        fi
+
+        if [ "${{ github.event.inputs.gpufloor }}" == "true" ]; then
+          ARGS="$ARGS gpufloor"
+        fi
+
+        if [ "${{ github.event.inputs.target_os }}" != "both" ]; then
+          ARGS="$ARGS ${{ github.event.inputs.target_os }}"
+        fi
+        
+        echo "Executing command: ./build_kernel.sh $ARGS"
+        ./build_kernel.sh $ARGS
+
+        # Drop the device code from the zip name.
+        for f in TanpaNama_*.zip; do
+          [ -e "$f" ] || continue
+          mv "$f" "${f//_${BUILD_DEVICE}_/_}"
+        done
+
+    - name: Read BakaSU Version
+      id: bakasu
+      run: |
+        if [ -f .bakasu_version ]; then
+          BAKASU_VERSION=$(cat .bakasu_version)
+          BAKASU_VERSION_CODE=$(cat .bakasu_version_code 2>/dev/null || echo "unknown")
+          echo "BAKASU_VERSION=$BAKASU_VERSION" >> $GITHUB_OUTPUT
+          echo "BAKASU_VERSION_CODE=$BAKASU_VERSION_CODE" >> $GITHUB_OUTPUT
+          echo "BakaSU version: $BAKASU_VERSION (code $BAKASU_VERSION_CODE)"
+        else
+          echo "BAKASU_VERSION=not enabled" >> $GITHUB_OUTPUT
+          echo "BAKASU_VERSION_CODE=not enabled" >> $GITHUB_OUTPUT
+          echo "BakaSU not enabled (no version file)"
+        fi
+
+    - name: Upload Flashable ZIP
+      uses: actions/upload-artifact@v7
+      with:
+        name: TanpaNama-${{ github.event.inputs.device }}-${{ github.event.inputs.target_os }}-KSU-v${{ steps.bakasu.outputs.BAKASU_VERSION_CODE }}-${{ github.run_id }}
+        path: TanpaNama_*.zip
+        compression-level: 0 # already zip-compressed, no need to re-compress
