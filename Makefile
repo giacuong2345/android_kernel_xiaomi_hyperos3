@@ -901,6 +901,14 @@ lto-clang-flags += -fvisibility=default $(call cc-option, -fsplit-lto-unit)
 # Limit inlining across translation units to reduce binary size
 LD_FLAGS_LTO_CLANG := -mllvm -import-instr-limit=5
 
+ifdef CONFIG_THINLTO
+# Reuse ThinLTO backend results between builds: only modules whose bitcode
+# or import list changed are code-generated again at link time. Set
+# THINLTO_CACHE_DIR to a directory outside O= to keep it across clean builds.
+THINLTO_CACHE_DIR ?= $(objtree)/.thinlto-cache
+LD_FLAGS_LTO_CLANG += --thinlto-cache-dir=$(THINLTO_CACHE_DIR)
+endif
+
 KBUILD_LDFLAGS += $(LD_FLAGS_LTO_CLANG)
 KBUILD_LDFLAGS_MODULE += $(LD_FLAGS_LTO_CLANG)
 

@@ -241,6 +241,9 @@ build_target() {
         HOSTCC="ccache clang"
         CROSS_COMPILE="${CROSS_COMPILE}"
         CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32}"
+        # ThinLTO cache lives outside OUT_DIR (which is wiped below) so CI
+        # can keep it between runs together with ccache.
+        THINLTO_CACHE_DIR="${THINLTO_CACHE_BASE:-$HOME/.cache/thinlto_mikernel}/${OS_TYPE}"
     )
 
     # MIUI only: tune code generation for the SM8250 CPUs.

@@ -77,17 +77,27 @@ jobs:
           mkdir -p ~/.cache/ccache_mikernel
           ccache -M 2G
 
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
+      - name: Cache ccache + ThinLTO
+        uses: actions/cache@v4
         with:
-          path: ~/.cache/ccache_mikernel
+          path: |
+            ~/.cache/ccache_mikernel
+            ~/.cache/thinlto_mikernel
           key: ${{ runner.os }}-kernel-ccache-${{ matrix.device }}-${{ matrix.ksu && 'ksu' || 'noksu' }}-${{ github.run_id }}
           restore-keys: |
             ${{ runner.os }}-kernel-ccache-${{ matrix.device }}-${{ matrix.ksu && 'ksu' || 'noksu' }}-
             ${{ runner.os }}-kernel-ccache-${{ matrix.device }}-
             ${{ runner.os }}-kernel-ccache-
 
+      - name: Cache AOSP Clang 20 Toolchain
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/clang
+          key: aosp-clang-r547379-70a12c4fe88940ab2b0e6d763492dffa2f07e15a
+
       - name: Setup AOSP Clang 20 Toolchain
+        if: steps.clang-cache.outputs.cache-hit != 'true'
         run: |
           # AOSP clang-r547379 (Clang 20.0.0), pinned to a fixed commit of
           # platform/prebuilts/clang/host/linux-x86 so the link never disappears.
