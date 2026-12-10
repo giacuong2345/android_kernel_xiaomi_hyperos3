@@ -10,7 +10,7 @@ cat > "$f" <<'AKEOF'
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=TanpaNama by RanggaWbp
+kernel.string=zero1 by RanggaWbp
 do.devicecheck=1
 do.modules=0
 do.systemless=1

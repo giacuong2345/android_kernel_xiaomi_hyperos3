@@ -133,9 +133,9 @@ jobs:
       - name: Upload Kernel Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: TanpaNama-${{ matrix.device }}-${{ matrix.ksu && 'KSU' || 'NoKSU' }}-${{ github.run_id }}
+          name: zero1-${{ matrix.device }}-${{ matrix.ksu && 'KSU' || 'NoKSU' }}-${{ github.run_id }}
           path: |
-            TanpaNama_*.zip
+            zero1_*.zip
             bakasu_version_*.txt
           compression-level: 0 # kernel flash zip is already zip format, no need for double compression
 
@@ -161,7 +161,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: all_kernels
-          pattern: TanpaNama-*-${{ github.run_id }}
+          pattern: zero1-*-${{ github.run_id }}
           merge-multiple: true
 
       - name: Collect BakaSU Versions
@@ -184,7 +184,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.vars.outputs.TAG_NAME }}
-          name: "TanpaNama Build - ${{ steps.vars.outputs.BUILD_DATE }} (${{ steps.vars.outputs.SHA_SHORT }})"
+          name: "zero1 Build - ${{ steps.vars.outputs.BUILD_DATE }} (${{ steps.vars.outputs.SHA_SHORT }})"
           body: |
             ## Automated Kernel Release
             
