@@ -331,6 +331,14 @@ static int erofs_read_superblock(struct super_block *sb)
 		goto out;
 	}
 
+	/* multiple devices (device table) are not supported on this kernel */
+	if (le16_to_cpu(dsb->extra_devices)) {
+		erofs_err(sb, "multiple devices (%u extra) are unsupported",
+			  le16_to_cpu(dsb->extra_devices));
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+
 	/* parse on-disk compression configurations */
 	if (erofs_sb_has_compr_cfgs(sbi))
 		ret = erofs_load_compr_cfgs(sb, dsb);
