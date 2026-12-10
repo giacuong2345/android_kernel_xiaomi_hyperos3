@@ -189,7 +189,7 @@ sed -i "s/^device\.name1=.*/device.name1=${DEVICE_NAME}/" anykernel/anykernel.sh
 sed -i 's|^BLOCK=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|BLOCK=boot;|' anykernel/anykernel.sh
 sed -i 's/^IS_SLOT_DEVICE=0;/IS_SLOT_DEVICE=auto;/' anykernel/anykernel.sh
 # Rebrand flash-time kernel.string (shown by ui_print) - drop the old APTKernel/ApartTUSITU branding
-sed -i 's/^kernel.string=.*/kernel.string=zero1 by RanggaWbp/' anykernel/anykernel.sh
+sed -i 's/^kernel.string=.*/kernel.string=Streak by Zero1/' anykernel/anykernel.sh
 echo "[*] AnyKernel3 adjusted successfully."
 
 # Replace the osm0sis default boot-install flow (dump_boot/write_boot) with an
@@ -499,7 +499,7 @@ build_target() {
         fi
         local GIT_COMMIT_ID=$(git rev-parse --short=8 HEAD 2>/dev/null || echo "unknown")
         local OS_UPPER=$(echo "$OS_TYPE" | tr '[:lower:]' '[:upper:]')
-        local ZIP_FILENAME="zero1_${OS_UPPER}_${DEVICE_NAME}_${KSU_ZIP_STR}_$(date +'%Y%m%d_%H%M%S')_anykernel3_${GIT_COMMIT_ID}.zip"
+        local ZIP_FILENAME="Streak_${OS_UPPER}_${DEVICE_NAME}_${KSU_ZIP_STR}_$(date +'%Y%m%d_%H%M%S')_anykernel3_${GIT_COMMIT_ID}.zip"
         
         echo "[*] Zipping $ZIP_FILENAME ..."
         pushd anykernel > /dev/null
