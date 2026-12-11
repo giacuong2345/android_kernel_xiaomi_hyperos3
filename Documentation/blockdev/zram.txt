@@ -328,6 +328,35 @@ budget in next setting is user's job.
 If admin want to measure writeback count in a certain period, he could
 know it via /sys/block/zram0/bd_stat's 3rd column.
 
+= recompression (CONFIG_ZRAM_MULTI_COMP, backported from Linux 6.2)
+
+zram can recompress stored pages with up to three secondary algorithms,
+so new pages use a fast primary compressor and cold or poorly compressed
+pages are moved to a stronger one. Priority 1 defaults to
+CONFIG_ZRAM_DEF_RECOMP (zstd). Set or add one:
+
+	echo "algo=zstd priority=1" > /sys/block/zramX/recomp_algorithm
+
+Unlike upstream, a free priority may also be set on an initialized
+device. A priority in use cannot change until the device is reset.
+
+Trigger recompression:
+
+	echo "type=idle" > /sys/block/zramX/recompress
+	echo "type=huge" > /sys/block/zramX/recompress
+	echo "type=huge_idle max_pages=65536 threshold=1024" > \
+		/sys/block/zramX/recompress
+	echo "algo=zstd" > /sys/block/zramX/recompress
+
+type selects idle, huge or both (default: all pages), threshold only
+recompresses objects of at least that many bytes, max_pages bounds the
+number of pages recompressed in one pass, algo or priority restricts the
+pass to one secondary algorithm. A page is kept only if the new
+compressed size lands in a smaller zsmalloc class; pages no algorithm
+could shrink are skipped by later passes. Recompression is refused while
+deduplication (use_dedup) is enabled. /sys/block/zramX/recomp_stat
+counts recompressed pages.
+
 = memory tracking
 
 With CONFIG_ZRAM_MEMORY_TRACKING, user can know information of the

@@ -37,7 +37,7 @@ Below are some of the key features:
 
 1. F2FS with realtime discard enabled for improved flash TRIM behavior
 2. EROFS backported from Linux 6.6 (see [EROFS 6.6 backport](#erofs-66-backport) below)
-3. zRAM with support for multiple compression algorithms, including LZO, LZ4, LZ4HC, LZ4KDR, and ZSTD, enabled ZRAM_WRITEBACK, upgraded LZ4 and ZSTD
+3. zRAM with support for multiple compression algorithms, including LZO, LZ4, LZ4HC, LZ4KDR, and ZSTD, enabled ZRAM_WRITEBACK, upgraded LZ4 and ZSTD; multi-comp recompression backported from Linux 6.2 (`CONFIG_ZRAM_MULTI_COMP`, zstd as secondary algorithm), see [zRAM recompression](#zram-recompression)
 4. Backported BPF from Linux 5.15 and clone3 (Android 16/17 compatible)
 5. Introduced [LE9EC](https://github.com/hakavlad/le9-patch) to optimize memory
 6. Backported Binder from 5.10; MIUI builds incorporate millet from xaga, while AOSP builds incorporate [Re:Kernel](https://github.com/Sakion-Team/Re-Kernel)
@@ -55,6 +55,18 @@ Below are some of the key features:
 18. Balanced for performance and battery: 250 Hz timer, power-efficient workqueues in MIUI/HyperOS builds, stock schedutil governor
 19. Security hardening kept on: `init_on_alloc` by default (`CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y`), KFENCE memory-error detection (`CONFIG_KFENCE=y`); Clang CFI in AOSP builds
 20. Clang ThinLTO build with a persistent ThinLTO cache and ccache, both cached in GitHub Actions for faster rebuilds
+21. CH340/CH341 USB serial driver (`CONFIG_USB_SERIAL_CH341=y`) for cheap Arduino/ESP32 boards over OTG; CP210x and FTDI were already built in
+
+### zRAM recompression
+
+New pages are still compressed with the fast primary algorithm (LZ4KDR on MIUI/HyperOS builds). Pages that are idle or that the primary algorithm could not shrink can then be recompressed with zstd, which is kept only when it actually saves memory:
+
+```
+echo "type=huge_idle max_pages=65536" > /sys/block/zram0/recompress
+cat /sys/block/zram0/recomp_stat   # pages recompressed so far
+```
+
+`extras/zram_recompress` is a Magisk/KernelSU module that runs this every 30 minutes at low CPU priority (zip the folder's contents to install it). In QEMU tests on mixed data the compressed size dropped to about 69% of the LZ4 size, with every page reading back intact, including while another process kept reading the device.
 
 ### EROFS 6.6 backport
 

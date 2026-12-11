@@ -53,9 +53,28 @@ enum zram_pageflags {
 	ZRAM_HUGE,	/* Incompressible page */
 	ZRAM_COMPRESS_LOW, /*lower than aim compaction ratio */
 	ZRAM_IDLE,	/* not accessed page since last idle marking */
+	ZRAM_INCOMPRESSIBLE, /* none of the algorithms could compress it */
+	/* two bits: which compressor (priority) stored this slot */
+	ZRAM_COMP_PRIORITY_BIT1,
+	ZRAM_COMP_PRIORITY_BIT2,
 
 	__NR_ZRAM_PAGEFLAGS,
 };
+
+#define ZRAM_COMP_PRIORITY_MASK	0x3
+
+/*
+ * Compressor priorities, backported from Linux 6.2 (CONFIG_ZRAM_MULTI_COMP).
+ * Priority 0 is the primary compressor (comp_algorithm); the others are
+ * set via recomp_algorithm and only used by the recompress attribute.
+ */
+#define ZRAM_PRIMARY_COMP	0U
+#define ZRAM_SECONDARY_COMP	1U
+#ifdef CONFIG_ZRAM_MULTI_COMP
+#define ZRAM_MAX_COMPS		4U
+#else
+#define ZRAM_MAX_COMPS		1U
+#endif
 
 #define ZRAM_WB_IDLE_SHIFT (__NR_ZRAM_PAGEFLAGS)
 
@@ -167,6 +186,12 @@ struct zram {
 	 */
 	u64 disksize;	/* bytes */
 	char compressor[CRYPTO_MAX_ALG_NAME];
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	/* secondary compressors, index = priority; [0] is unused */
+	struct zcomp *recomp[ZRAM_MAX_COMPS];
+	char recomp_alg[ZRAM_MAX_COMPS][CRYPTO_MAX_ALG_NAME];
+	atomic64_t num_recompressed;	/* pages moved to a better compressor */
+#endif
 	/*
 	 * zram is claimed so open request will be failed
 	 */

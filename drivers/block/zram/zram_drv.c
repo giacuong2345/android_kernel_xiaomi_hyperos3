@@ -150,6 +150,32 @@ static void zram_clear_flag(struct zram *zram, u32 index,
 	zram->table[index].flags &= ~BIT(flag);
 }
 
+static u32 zram_get_priority(struct zram *zram, u32 index)
+{
+	u32 prio = zram->table[index].flags >> ZRAM_COMP_PRIORITY_BIT1;
+
+	return prio & ZRAM_COMP_PRIORITY_MASK;
+}
+
+static void zram_set_priority(struct zram *zram, u32 index, u32 prio)
+{
+	prio &= ZRAM_COMP_PRIORITY_MASK;
+	zram->table[index].flags &= ~(ZRAM_COMP_PRIORITY_MASK <<
+				      ZRAM_COMP_PRIORITY_BIT1);
+	zram->table[index].flags |= ((unsigned long)prio <<
+				     ZRAM_COMP_PRIORITY_BIT1);
+}
+
+/* compressor that stored a slot of the given priority */
+static struct zcomp *zram_get_comp(struct zram *zram, u32 prio)
+{
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	if (prio != ZRAM_PRIMARY_COMP)
+		return zram->recomp[prio];
+#endif
+	return zram->comp;
+}
+
 static inline void zram_set_element(struct zram *zram, u32 index,
 			unsigned long element)
 {
@@ -1881,6 +1907,439 @@ void zram_entry_free(struct zram *zram, struct zram_entry *entry)
 	atomic64_sub(sizeof(*entry), &zram->stats.meta_data_size);
 }
 
+#ifdef CONFIG_ZRAM_MULTI_COMP
+/*
+ * Multiple compression streams and recompression, backported from
+ * Linux 6.2-6.6 (CONFIG_ZRAM_MULTI_COMP):
+ *
+ *   echo "algo=zstd priority=1" > recomp_algorithm
+ *   echo "type=idle" > recompress
+ *
+ * Unlike upstream, a secondary algorithm may also be added to an
+ * initialized device as long as that priority is still free, because
+ * Android sets zram up early in boot. A priority that is in use never
+ * changes until reset, so stored slots can always be decompressed.
+ * Recompression is refused while deduplication is on, as dedup entries
+ * are shared between slots.
+ */
+static void zram_destroy_recomps(struct zram *zram)
+{
+	u32 prio;
+
+	for (prio = ZRAM_SECONDARY_COMP; prio < ZRAM_MAX_COMPS; prio++) {
+		if (zram->recomp[prio])
+			zcomp_destroy(zram->recomp[prio]);
+		zram->recomp[prio] = NULL;
+	}
+}
+
+static int zram_create_recomps(struct zram *zram)
+{
+	struct zcomp *comp;
+	u32 prio;
+
+	for (prio = ZRAM_SECONDARY_COMP; prio < ZRAM_MAX_COMPS; prio++) {
+		if (!zram->recomp_alg[prio][0])
+			continue;
+		comp = zcomp_create(zram->recomp_alg[prio]);
+		if (IS_ERR(comp)) {
+			pr_err("Cannot initialise %s recompressing backend\n",
+			       zram->recomp_alg[prio]);
+			zram_destroy_recomps(zram);
+			return PTR_ERR(comp);
+		}
+		zram->recomp[prio] = comp;
+	}
+	return 0;
+}
+
+static ssize_t recomp_algorithm_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct zram *zram = dev_to_zram(dev);
+	ssize_t sz = 0;
+	u32 prio;
+
+	down_read(&zram->init_lock);
+	for (prio = ZRAM_SECONDARY_COMP; prio < ZRAM_MAX_COMPS; prio++) {
+		if (!zram->recomp_alg[prio][0])
+			continue;
+		sz += scnprintf(buf + sz, PAGE_SIZE - sz - 2, "#%u: ", prio);
+		sz += zcomp_available_show(zram->recomp_alg[prio], buf + sz);
+	}
+	up_read(&zram->init_lock);
+
+	return sz;
+}
+
+static ssize_t recomp_algorithm_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t len)
+{
+	struct zram *zram = dev_to_zram(dev);
+	char *copy, *args, *param, *val, *alg = NULL;
+	u32 prio = ZRAM_SECONDARY_COMP;
+	struct zcomp *comp;
+	int ret = 0;
+
+	copy = kstrdup(buf, GFP_KERNEL);
+	if (!copy)
+		return -ENOMEM;
+
+	args = skip_spaces(copy);
+	while (*args) {
+		args = next_arg(args, &param, &val);
+		if (!val || !*val) {
+			ret = -EINVAL;
+			goto out;
+		}
+		if (!strcmp(param, "algo")) {
+			alg = val;
+			continue;
+		}
+		if (!strcmp(param, "priority")) {
+			ret = kstrtouint(val, 10, &prio);
+			if (ret)
+				goto out;
+			continue;
+		}
+	}
+
+	if (!alg || prio < ZRAM_SECONDARY_COMP || prio >= ZRAM_MAX_COMPS ||
+	    strlen(alg) >= CRYPTO_MAX_ALG_NAME ||
+	    !zcomp_available_algorithm(alg)) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	down_write(&zram->init_lock);
+	if (zram->recomp[prio]) {
+		/* in use: stored slots depend on it until reset */
+		if (strcmp(zram->recomp_alg[prio], alg))
+			ret = -EBUSY;
+		goto out_unlock;
+	}
+
+	strlcpy(zram->recomp_alg[prio], alg, CRYPTO_MAX_ALG_NAME);
+	if (init_done(zram)) {
+		comp = zcomp_create(zram->recomp_alg[prio]);
+		if (IS_ERR(comp)) {
+			zram->recomp_alg[prio][0] = 0;
+			ret = PTR_ERR(comp);
+		} else {
+			zram->recomp[prio] = comp;
+		}
+	}
+out_unlock:
+	up_write(&zram->init_lock);
+out:
+	kfree(copy);
+	return ret ? ret : len;
+}
+
+/* Decompress (or copy) a slot into @page. The slot must be locked. */
+static int zram_read_slot_locked(struct zram *zram, struct page *page,
+				 u32 index)
+{
+	struct zram_entry *entry = zram_get_entry(zram, index);
+	unsigned int size = zram_get_obj_size(zram, index);
+	unsigned long handle = zram_entry_handle(zram, entry);
+	void *src, *dst;
+	int ret = 0;
+
+	src = zs_map_object(zram->mem_pool, handle, ZS_MM_RO);
+	dst = kmap_atomic(page);
+	if (size == PAGE_SIZE) {
+		memcpy(dst, src, PAGE_SIZE);
+	} else {
+		struct zcomp *comp = zram_get_comp(zram,
+					zram_get_priority(zram, index));
+		struct zcomp_strm *zstrm = zcomp_stream_get(comp);
+
+		ret = zcomp_decompress(zstrm, src, size, dst);
+		zcomp_stream_put(comp);
+	}
+	kunmap_atomic(dst);
+	zs_unmap_object(zram->mem_pool, handle);
+
+	return ret;
+}
+
+/*
+ * Try the secondary compressors in priority order and keep the first
+ * result that lands in a smaller zsmalloc size class (and below
+ * @threshold if set). The slot must be locked.
+ */
+static int recompress_slot(struct zram *zram, u32 index, struct page *page,
+			   u64 *num_recomp_pages, u32 threshold,
+			   u32 prio, u32 prio_max)
+{
+	struct zcomp_strm *zstrm = NULL;
+	struct zcomp *comp = NULL;
+	struct zram_entry *entry_new;
+	unsigned int comp_len_old, comp_len_new = 0;
+	unsigned int class_index_old, class_index_new;
+	unsigned long idle_count;
+	u32 prio_first, num_recomps = 0;
+	bool idle;
+#if defined(CONFIG_ZRAM_MEMORY_TRACKING) || defined(CONFIG_MIUI_ZRAM_MEMORY_TRACKING)
+	ktime_t ac_time;
+#endif
+	void *src, *dst;
+	int ret;
+
+	comp_len_old = zram_get_obj_size(zram, index);
+	/* upstream: objects smaller than the threshold are left alone */
+	if (comp_len_old < threshold)
+		return 0;
+
+	ret = zram_read_slot_locked(zram, page, index);
+	if (ret)
+		return ret;
+
+	class_index_old = zs_lookup_class_index(zram->mem_pool, comp_len_old);
+
+	/* only ever move a slot to a higher priority */
+	prio = max(prio, zram_get_priority(zram, index) + 1);
+	prio_first = prio;
+	for (; prio < prio_max; prio++) {
+		if (!zram->recomp[prio])
+			continue;
+
+		num_recomps++;
+		comp = zram->recomp[prio];
+		zstrm = zcomp_stream_get(comp);
+		src = kmap_atomic(page);
+		ret = zcomp_compress(zstrm, src, &comp_len_new);
+		kunmap_atomic(src);
+		if (ret) {
+			zcomp_stream_put(comp);
+			return ret;
+		}
+
+		class_index_new = zs_lookup_class_index(zram->mem_pool,
+							comp_len_new);
+		if (class_index_new >= class_index_old ||
+		    (threshold && comp_len_new >= threshold)) {
+			zcomp_stream_put(comp);
+			zstrm = NULL;
+			continue;
+		}
+		break;
+	}
+
+	if (!zstrm) {
+		/*
+		 * Every secondary algorithm was tried on a primary slot and
+		 * none saved memory: don't waste CPU on it again.
+		 */
+		if (num_recomps && prio_first == ZRAM_SECONDARY_COMP &&
+		    prio_max == ZRAM_MAX_COMPS && !threshold)
+			zram_set_flag(zram, index, ZRAM_INCOMPRESSIBLE);
+		return 0;
+	}
+
+	/* no direct reclaim: we hold the slot lock and a per-cpu stream */
+	entry_new = zram_entry_alloc(zram, comp_len_new,
+				     __GFP_KSWAPD_RECLAIM | __GFP_NOWARN |
+				     __GFP_HIGHMEM | __GFP_MOVABLE | __GFP_CMA);
+	if (!entry_new) {
+		zcomp_stream_put(comp);
+		return -ENOMEM;
+	}
+
+	dst = zs_map_object(zram->mem_pool,
+			    zram_entry_handle(zram, entry_new), ZS_MM_WO);
+	memcpy(dst, zstrm->buffer, comp_len_new);
+	zcomp_stream_put(comp);
+	zs_unmap_object(zram->mem_pool, zram_entry_handle(zram, entry_new));
+
+	/* keep the idle state used by Xiaomi's writeback policy */
+	idle = zram_test_flag(zram, index, ZRAM_IDLE);
+	idle_count = zram_get_idle_count(zram, index);
+#if defined(CONFIG_ZRAM_MEMORY_TRACKING) || defined(CONFIG_MIUI_ZRAM_MEMORY_TRACKING)
+	ac_time = zram->table[index].ac_time;
+#endif
+
+	zram_free_page(zram, index);
+	zram_set_entry(zram, index, entry_new);
+	zram_set_obj_size(zram, index, comp_len_new);
+	zram_set_priority(zram, index, prio);
+	if (idle) {
+		zram_set_flag(zram, index, ZRAM_IDLE);
+		zram_set_idle_count(zram, index, idle_count);
+	}
+#if defined(CONFIG_ZRAM_MEMORY_TRACKING) || defined(CONFIG_MIUI_ZRAM_MEMORY_TRACKING)
+	zram->table[index].ac_time = ac_time;
+#endif
+	if ((100 * (PAGE_SIZE - comp_len_new) / PAGE_SIZE) <
+	    glow_compress_ratio) {
+		zram_set_flag(zram, index, ZRAM_COMPRESS_LOW);
+		atomic64_inc(&zram->stats.lowratio_pages);
+	}
+
+	atomic64_add(comp_len_new, &zram->stats.compr_data_size);
+	atomic64_inc(&zram->stats.pages_stored);
+	atomic64_inc(&zram->num_recompressed);
+	if (*num_recomp_pages)
+		*num_recomp_pages -= 1;
+
+	return 0;
+}
+
+#define RECOMPRESS_IDLE		(1 << 0)
+#define RECOMPRESS_HUGE		(1 << 1)
+
+static ssize_t recompress_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t len)
+{
+	struct zram *zram = dev_to_zram(dev);
+	u32 prio = ZRAM_SECONDARY_COMP, prio_max = ZRAM_MAX_COMPS;
+	char *copy, *args, *param, *val, *alg = NULL;
+	u64 num_recomp_pages = ULLONG_MAX;
+	unsigned long nr_pages, index;
+	u32 mode = 0, threshold = 0;
+	struct page *page;
+	bool limited = false;
+	int ret = 0;
+
+	copy = kstrdup(buf, GFP_KERNEL);
+	if (!copy)
+		return -ENOMEM;
+
+	args = skip_spaces(copy);
+	while (*args) {
+		args = next_arg(args, &param, &val);
+		if (!val || !*val) {
+			ret = -EINVAL;
+			goto out_free;
+		}
+
+		if (!strcmp(param, "type")) {
+			if (!strcmp(val, "idle"))
+				mode = RECOMPRESS_IDLE;
+			else if (!strcmp(val, "huge"))
+				mode = RECOMPRESS_HUGE;
+			else if (!strcmp(val, "huge_idle"))
+				mode = RECOMPRESS_IDLE | RECOMPRESS_HUGE;
+			else
+				ret = -EINVAL;
+		} else if (!strcmp(param, "max_pages")) {
+			ret = kstrtoull(val, 10, &num_recomp_pages);
+			limited = true;
+		} else if (!strcmp(param, "threshold")) {
+			ret = kstrtouint(val, 10, &threshold);
+		} else if (!strcmp(param, "algo")) {
+			alg = val;
+		} else if (!strcmp(param, "priority")) {
+			ret = kstrtouint(val, 10, &prio);
+			if (!ret && (prio < ZRAM_SECONDARY_COMP ||
+				     prio >= ZRAM_MAX_COMPS))
+				ret = -EINVAL;
+			prio_max = prio + 1;
+		}
+		if (ret)
+			goto out_free;
+	}
+
+	if (threshold >= huge_class_size || (limited && !num_recomp_pages)) {
+		ret = -EINVAL;
+		goto out_free;
+	}
+
+	down_read(&zram->init_lock);
+	if (!init_done(zram)) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
+	if (zram_dedup_enabled(zram)) {
+		ret = -EOPNOTSUPP;
+		goto out_unlock;
+	}
+
+	if (alg) {
+		for (prio = ZRAM_SECONDARY_COMP; prio < ZRAM_MAX_COMPS; prio++) {
+			if (zram->recomp[prio] &&
+			    !strcmp(zram->recomp_alg[prio], alg))
+				break;
+		}
+		if (prio == ZRAM_MAX_COMPS) {
+			ret = -EINVAL;
+			goto out_unlock;
+		}
+		prio_max = prio + 1;
+	}
+
+	for (index = prio; index < prio_max; index++)
+		if (zram->recomp[index])
+			break;
+	if (index == prio_max) {
+		/* no secondary algorithm configured */
+		ret = -EINVAL;
+		goto out_unlock;
+	}
+
+	page = alloc_page(GFP_KERNEL);
+	if (!page) {
+		ret = -ENOMEM;
+		goto out_unlock;
+	}
+
+	nr_pages = zram->disksize >> PAGE_SHIFT;
+	for (index = 0; index < nr_pages; index++) {
+		int err = 0;
+
+		if (!num_recomp_pages)
+			break;
+
+		zram_slot_lock(zram, index);
+
+		if (!zram_allocated(zram, index))
+			goto next;
+		if ((mode & RECOMPRESS_IDLE) &&
+		    !zram_test_flag(zram, index, ZRAM_IDLE))
+			goto next;
+		if ((mode & RECOMPRESS_HUGE) &&
+		    !zram_test_flag(zram, index, ZRAM_HUGE))
+			goto next;
+		if (zram_test_flag(zram, index, ZRAM_WB) ||
+		    zram_test_flag(zram, index, ZRAM_UNDER_WB) ||
+		    zram_test_flag(zram, index, ZRAM_SAME) ||
+		    zram_test_flag(zram, index, ZRAM_INCOMPRESSIBLE) ||
+		    !zram_get_entry(zram, index))
+			goto next;
+		if (zram_get_priority(zram, index) + 1 >= prio_max)
+			goto next;
+
+		err = recompress_slot(zram, index, page, &num_recomp_pages,
+				      threshold, prio, prio_max);
+next:
+		zram_slot_unlock(zram, index);
+		if (err) {
+			ret = err;
+			break;
+		}
+
+		cond_resched();
+	}
+
+	__free_page(page);
+out_unlock:
+	up_read(&zram->init_lock);
+out_free:
+	kfree(copy);
+	return ret ? ret : len;
+}
+
+static ssize_t recomp_stat_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct zram *zram = dev_to_zram(dev);
+
+	return scnprintf(buf, PAGE_SIZE, "%llu\n",
+			 (u64)atomic64_read(&zram->num_recompressed));
+}
+#endif /* CONFIG_ZRAM_MULTI_COMP */
+
 static void zram_meta_free(struct zram *zram, u64 disksize)
 {
 	size_t num_pages = disksize >> PAGE_SHIFT;
@@ -1947,6 +2406,9 @@ static void zram_free_page(struct zram *zram, size_t index)
 		zram_clear_flag(zram, index, ZRAM_COMPRESS_LOW);
 		atomic64_dec(&zram->stats.lowratio_pages);
 	}
+
+	zram_clear_flag(zram, index, ZRAM_INCOMPRESSIBLE);
+	zram_set_priority(zram, index, ZRAM_PRIMARY_COMP);
 
 	if (zram_test_flag(zram, index, ZRAM_HUGE)) {
 		zram_clear_flag(zram, index, ZRAM_HUGE);
@@ -2035,12 +2497,14 @@ static int __zram_bvec_read(struct zram *zram, struct page *page, u32 index,
 		kunmap_atomic(dst);
 		ret = 0;
 	} else {
-		struct zcomp_strm *zstrm = zcomp_stream_get(zram->comp);
+		struct zcomp *comp = zram_get_comp(zram,
+					zram_get_priority(zram, index));
+		struct zcomp_strm *zstrm = zcomp_stream_get(comp);
 
 		dst = kmap_atomic(page);
 		ret = zcomp_decompress(zstrm, src, size, dst);
 		kunmap_atomic(dst);
-		zcomp_stream_put(zram->comp);
+		zcomp_stream_put(comp);
 	}
 	zs_unmap_object(zram->mem_pool, zram_entry_handle(zram, entry));
 	zram_slot_unlock(zram, index);
@@ -2502,6 +2966,10 @@ static void zram_reset_device(struct zram *zram)
 	zram_meta_free(zram, disksize);
 	memset(&zram->stats, 0, sizeof(zram->stats));
 	zcomp_destroy(comp);
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	zram_destroy_recomps(zram);
+	atomic64_set(&zram->num_recompressed, 0);
+#endif
 	reset_bdev(zram);
 }
 
@@ -2537,6 +3005,13 @@ static ssize_t disksize_store(struct device *dev,
 		err = PTR_ERR(comp);
 		goto out_free_meta;
 	}
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	err = zram_create_recomps(zram);
+	if (err) {
+		zcomp_destroy(comp);
+		goto out_free_meta;
+	}
+#endif
 #ifdef CONFIG_MIUI_ZRAM_MEMORY_TRACKING
 	zram->first_time = zram->last_time = 0;
 #endif
@@ -2633,6 +3108,11 @@ static DEVICE_ATTR_WO(idle);
 static DEVICE_ATTR_WO(new);
 static DEVICE_ATTR_RW(max_comp_streams);
 static DEVICE_ATTR_RW(comp_algorithm);
+#ifdef CONFIG_ZRAM_MULTI_COMP
+static DEVICE_ATTR_RW(recomp_algorithm);
+static DEVICE_ATTR_WO(recompress);
+static DEVICE_ATTR_RO(recomp_stat);
+#endif
 #ifdef CONFIG_ZRAM_WRITEBACK
 static DEVICE_ATTR_RW(backing_dev);
 static DEVICE_ATTR_WO(writeback);
@@ -2656,6 +3136,11 @@ static struct attribute *zram_disk_attrs[] = {
 	&dev_attr_new.attr,
 	&dev_attr_max_comp_streams.attr,
 	&dev_attr_comp_algorithm.attr,
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	&dev_attr_recomp_algorithm.attr,
+	&dev_attr_recompress.attr,
+	&dev_attr_recomp_stat.attr,
+#endif
 #ifdef CONFIG_ZRAM_WRITEBACK
 	&dev_attr_backing_dev.attr,
 	&dev_attr_writeback.attr,
@@ -2786,6 +3271,13 @@ static int zram_add(void)
 	add_disk(zram->disk);
 
 	strlcpy(zram->compressor, default_compressor, sizeof(zram->compressor));
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	/* default secondary algorithm, used only when recompress is asked */
+	if (CONFIG_ZRAM_DEF_RECOMP[0] &&
+	    zcomp_available_algorithm(CONFIG_ZRAM_DEF_RECOMP))
+		strlcpy(zram->recomp_alg[ZRAM_SECONDARY_COMP],
+			CONFIG_ZRAM_DEF_RECOMP, CRYPTO_MAX_ALG_NAME);
+#endif
 
 	zram_debugfs_register(zram);
 	pr_info("Added device: %s\n", zram->disk->disk_name);

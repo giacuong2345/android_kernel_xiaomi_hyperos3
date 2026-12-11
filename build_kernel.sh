@@ -332,6 +332,14 @@ build_target() {
     echo "[*] Injecting Baseband-guard configuration..."
     scripts/config --file "${OUT_DIR}/.config" -e BBG
 
+    # zram recompression (multi-comp, from Linux 6.2) with zstd as the
+    # secondary algorithm, and CH341/CH340 USB serial (Arduino/ESP32 boards)
+    echo "[*] Injecting zram multi-comp and CH341 configuration..."
+    scripts/config --file "${OUT_DIR}/.config" \
+        -e ZRAM_MULTI_COMP \
+        --set-str ZRAM_DEF_RECOMP zstd \
+        -e USB_SERIAL_CH341
+
     # 2. KernelSU configurations
     if [ "$ENABLE_KSU" -eq 1 ]; then
         echo "[*] Injecting KernelSU & SUSFS & NoMount configurations..."

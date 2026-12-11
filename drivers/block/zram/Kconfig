@@ -60,6 +60,29 @@ config ZRAM_DEF_COMP
 	default "lz4kdr" if ZRAM_DEF_COMP_LZ4KDR
 	default "842" if ZRAM_DEF_COMP_842
 
+config ZRAM_MULTI_COMP
+	bool "Enable multiple compression streams"
+	depends on ZRAM
+	help
+	  Lets zram recompress already stored pages with up to three
+	  secondary algorithms, e.g. a fast primary (lz4) for new pages and
+	  a stronger one (zstd) for idle or incompressible pages, configured
+	  via /sys/block/zramX/recomp_algorithm and triggered by writing to
+	  /sys/block/zramX/recompress. Backported from Linux 6.2.
+
+	  See Documentation/blockdev/zram.txt for more information.
+
+config ZRAM_DEF_RECOMP
+	string "Default secondary (recompression) algorithm"
+	depends on ZRAM_MULTI_COMP
+	default "zstd" if CRYPTO_ZSTD
+	default ""
+	help
+	  Algorithm set up as recompression priority 1 on every zram device.
+	  It only allocates its per-CPU streams when the device is
+	  initialized and only runs when recompress is written to. Leave
+	  empty to configure it from userspace only.
+
 config ZRAM_WRITEBACK
        bool "Write back incompressible or idle page to backing device"
        depends on ZRAM

@@ -1425,6 +1425,26 @@ size_t zs_huge_class_size(struct zs_pool *pool)
 }
 EXPORT_SYMBOL_GPL(zs_huge_class_size);
 
+/**
+ * zs_lookup_class_index() - index of the size class an object would use
+ * @pool: zsmalloc pool
+ * @size: object size
+ *
+ * Classes may be merged, so two sizes with different get_size_class_index()
+ * can share a class. Return the index of the class that actually backs
+ * @size; zram uses it to tell whether recompression saves any memory.
+ * Backported from Linux 6.2.
+ */
+unsigned int zs_lookup_class_index(struct zs_pool *pool, unsigned int size)
+{
+	struct size_class *class;
+
+	class = pool->size_class[get_size_class_index(size)];
+
+	return class->index;
+}
+EXPORT_SYMBOL_GPL(zs_lookup_class_index);
+
 static unsigned long obj_malloc(struct size_class *class,
 				struct zspage *zspage, unsigned long handle)
 {

@@ -1,0 +1,6 @@
+id=zram_recompress
+name=zRAM idle recompression (zstd)
+version=v1
+versionCode=1
+author=Streak kernel
+description=Periodically recompresses idle and incompressible zRAM pages with the kernel's secondary algorithm (zstd). Needs a kernel with CONFIG_ZRAM_MULTI_COMP. Log: /data/adb/modules/zram_recompress/recompress.log
