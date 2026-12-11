@@ -394,6 +394,7 @@ static int erofs_raw_read_page(struct erofs_raw_read_ctx *ctx,
 		.m_la = (erofs_off_t)page->index << PAGE_SHIFT,
 	};
 	struct erofs_map_dev mdev;
+	erofs_off_t pos = map.m_la, pa, plen;
 	int err;
 
 	if (PageUptodate(page)) {
@@ -412,6 +413,15 @@ static int erofs_raw_read_page(struct erofs_raw_read_ctx *ctx,
 		return 0;
 	}
 
+	/*
+	 * erofs_map_blocks() may return an extent starting before this page
+	 * (e.g. the whole chunk of a chunk-based inode): skip to our page.
+	 */
+	if (pos < map.m_la || pos - map.m_la >= map.m_plen) {
+		DBG_BUGON(1);
+		err = -EFSCORRUPTED;
+		goto err_out;
+	}
 	mdev = (struct erofs_map_dev) {
 		.m_deviceid = map.m_deviceid,
 		.m_pa = map.m_pa,
@@ -419,20 +429,22 @@ static int erofs_raw_read_page(struct erofs_raw_read_ctx *ctx,
 	err = erofs_map_dev(sb, &mdev);
 	if (err)
 		goto err_out;
+	pa = mdev.m_pa + (pos - map.m_la);
+	plen = map.m_plen - (pos - map.m_la);
 
 	if (map.m_flags & EROFS_MAP_META) {
 		struct erofs_buf buf = __EROFS_BUF_INITIALIZER;
-		unsigned int len = min_t(erofs_off_t, map.m_plen, PAGE_SIZE);
+		unsigned int len = min_t(erofs_off_t, plen, PAGE_SIZE);
 		void *src, *dst;
 
-		src = erofs_read_metabuf(&buf, sb, erofs_blknr(sb, mdev.m_pa),
+		src = erofs_read_metabuf(&buf, sb, erofs_blknr(sb, pa),
 					 EROFS_KMAP);
 		if (IS_ERR(src)) {
 			err = PTR_ERR(src);
 			goto err_out;
 		}
 		dst = kmap_atomic(page);
-		memcpy(dst, src + erofs_blkoff(sb, mdev.m_pa), len);
+		memcpy(dst, src + erofs_blkoff(sb, pa), len);
 		memset(dst + len, 0, PAGE_SIZE - len);
 		kunmap_atomic(dst);
 		erofs_put_metabuf(&buf);
@@ -443,24 +455,24 @@ static int erofs_raw_read_page(struct erofs_raw_read_ctx *ctx,
 	}
 
 	/* pa must be block-aligned for raw reading */
-	if (erofs_blkoff(sb, mdev.m_pa) || !mdev.m_bdev) {
+	if (erofs_blkoff(sb, pa) || !mdev.m_bdev) {
 		DBG_BUGON(1);
 		err = -EFSCORRUPTED;
 		goto err_out;
 	}
 
 	if (ctx->bio && (ctx->bdev != mdev.m_bdev ||
-			 ctx->next_pa != mdev.m_pa))
+			 ctx->next_pa != pa))
 		erofs_raw_submit(ctx);
 retry:
 	if (!ctx->bio) {
 		unsigned int nr = min_t(unsigned int, nr_pages,
-				DIV_ROUND_UP(map.m_plen, PAGE_SIZE));
+				DIV_ROUND_UP(plen, PAGE_SIZE));
 
 		ctx->bio = bio_alloc(GFP_NOIO,
 				     clamp_t(unsigned int, nr, 1, BIO_MAX_PAGES));
 		bio_set_dev(ctx->bio, mdev.m_bdev);
-		ctx->bio->bi_iter.bi_sector = mdev.m_pa >> 9;
+		ctx->bio->bi_iter.bi_sector = pa >> 9;
 		ctx->bio->bi_opf = REQ_OP_READ;
 		ctx->bio->bi_end_io = erofs_raw_read_endio;
 		ctx->bdev = mdev.m_bdev;
@@ -469,7 +481,7 @@ retry:
 		erofs_raw_submit(ctx);
 		goto retry;
 	}
-	ctx->next_pa = mdev.m_pa + PAGE_SIZE;
+	ctx->next_pa = pa + PAGE_SIZE;
 	return 0;
 
 err_out:
@@ -531,34 +543,16 @@ static sector_t erofs_bmap(struct address_space *mapping, sector_t block)
 
 static ssize_t erofs_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
-	struct inode *inode = file_inode(iocb->ki_filp);
-
 	/* no need taking (shared) inode lock since it's a ro filesystem */
 	if (!iov_iter_count(to))
 		return 0;
 
 	/*
-	 * The 4.19 iomap direct I/O code only handles inline data that starts
-	 * at file offset 0 (and BUG()s otherwise), so tail-packed inodes are
-	 * served through the page cache: with ->direct_IO being a no-op,
-	 * generic_file_read_iter() falls back to buffered reads.
+	 * No direct I/O: the 4.19 iomap direct I/O code does not cope with
+	 * this EROFS (inline tails BUG() there), and the previous in-tree
+	 * EROFS never offered it either, so opening with O_DIRECT keeps
+	 * failing with -EINVAL as before.
 	 */
-	if ((iocb->ki_flags & IOCB_DIRECT) &&
-	    EROFS_I(inode)->datalayout != EROFS_INODE_FLAT_INLINE) {
-		struct block_device *bdev = inode->i_sb->s_bdev;
-		unsigned int blksize_mask;
-
-		if (bdev)
-			blksize_mask = bdev_logical_block_size(bdev) - 1;
-		else
-			blksize_mask = i_blocksize(inode) - 1;
-
-		if ((iocb->ki_pos | iov_iter_count(to) |
-		     iov_iter_alignment(to)) & blksize_mask)
-			return -EINVAL;
-
-		return iomap_dio_rw(iocb, to, &erofs_iomap_ops, NULL);
-	}
 	return generic_file_read_iter(iocb, to);
 }
 
@@ -567,7 +561,6 @@ const struct address_space_operations erofs_raw_access_aops = {
 	.readpage = erofs_readpage,
 	.readpages = erofs_readpages,
 	.bmap = erofs_bmap,
-	.direct_IO = noop_direct_IO,
 };
 
 #define erofs_file_mmap	generic_file_readonly_mmap
