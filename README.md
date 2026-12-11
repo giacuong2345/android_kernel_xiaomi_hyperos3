@@ -55,7 +55,6 @@ Below are some of the key features:
 18. Balanced for performance and battery: 250 Hz timer, power-efficient workqueues in MIUI/HyperOS builds, stock schedutil governor
 19. Security hardening kept on: `init_on_alloc` by default (`CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y`), KFENCE memory-error detection (`CONFIG_KFENCE=y`); Clang CFI in AOSP builds
 20. Clang ThinLTO build with a persistent ThinLTO cache and ccache, both cached in GitHub Actions for faster rebuilds
-21. Optional, experimental video out over USB-C (DisplayPort Alt Mode) via the `dp` build flag, see [Manual Build](#manual-build)
 
 ### EROFS 6.6 backport
 
@@ -148,12 +147,6 @@ Tested in QEMU (arm64, `cas` config) with 13 images covering all the formats abo
      ```
      bash build_kernel.sh TARGET_DEVICE droidspaces TARGET_OS(omit to build for all)
      ```
-
-   - With video out over USB-C (DisplayPort Alt Mode, experimental):
-     ```
-     bash build_kernel.sh TARGET_DEVICE dp TARGET_OS(omit to build for all)
-     ```
-     Enables the SoC's DisplayPort block in the device tree, which Xiaomi disables on the phones (the Xiaomi Pad 5 Pro trees already have it on). The DP controller, the USB3/DP PHY and the FSA4480 AUX switch are present on SM8250 boards, but whether an image comes out depends on how the USB-C port is wired on each phone and on the ROM's display HAL. Use a USB-C hub or cable that supports DP Alt Mode. Also available as the `dp` input of the `Build Kernel` workflow.
 
    Example:
    - lmi (Redmi K30 Pro/POCO F2 Pro) without KernelSU, compile for MIUI:
