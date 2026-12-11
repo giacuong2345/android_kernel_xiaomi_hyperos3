@@ -36,7 +36,7 @@ Feedback is welcome (via Issues or Pull Requests)! Coolapk users can join the di
 Below are some of the key features:
 
 1. F2FS with realtime discard enabled for improved flash TRIM behavior
-2. Support for EROFS
+2. EROFS backported from Linux 6.6 (see [EROFS 6.6 backport](#erofs-66-backport) below)
 3. zRAM with support for multiple compression algorithms, including LZO, LZ4, LZ4HC, LZ4KDR, and ZSTD, enabled ZRAM_WRITEBACK, upgraded LZ4 and ZSTD
 4. Backported BPF from Linux 5.15 and clone3 (Android 16/17 compatible)
 5. Introduced [LE9EC](https://github.com/hakavlad/le9-patch) to optimize memory
@@ -49,8 +49,26 @@ Below are some of the key features:
 12. [POC](https://github.com/firelzrd/poc-selector) (Piece-Of-Cake) fast idle-CPU selector, all static keys enabled by default
 13. [reflex](https://github.com/firelzrd/reflex) cpufreq governor (v0.4.0), built-in as an available option, not default (`CONFIG_CPU_FREQ_GOV_REFLEX=y`); default governor is stock schedutil (`CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y`)
 14. [ADIOS](https://github.com/firelzrd/adios) (Adaptive Deadline I/O Scheduler, v3.3.0), set as the default MQ I/O scheduler (`CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y`)
-15. [LZ4KDR](https://github.com/firelzrd/zram-ir) (speed-tuned LZ4KD derivative, v1.3) compression for zRAM, available via crypto API (`CONFIG_CRYPTO_LZ4KDR=y`) — not the default compressor
+15. [LZ4KDR](https://github.com/firelzrd/zram-ir) (speed-tuned LZ4KD derivative, v1.3) compression for zRAM, available via crypto API (`CONFIG_CRYPTO_LZ4KDR=y`); default zRAM compressor in MIUI/HyperOS builds, LZ4 in AOSP builds
 16. [VPNHide Next](https://github.com/soranerai/vpnhide_next_backend) in-tree driver, hides defined interfaces from the network stack (socket, netlink, route, fib, bpf hooks), enabling VPN/connection-drop protection — enabled (`CONFIG_VPNHIDE=y`) for both AOSP and MIUI builds
+17. MGLRU (multi-generational LRU) and uclamp, enabled in MIUI/HyperOS builds (`CONFIG_LRU_GEN_ENABLED=y`, `CONFIG_UCLAMP_TASK_GROUP=y`)
+18. Balanced for performance and battery: 250 Hz timer, power-efficient workqueues in MIUI/HyperOS builds, stock schedutil governor
+19. Security hardening kept on: `init_on_alloc` by default (`CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y`), KFENCE memory-error detection (`CONFIG_KFENCE=y`); Clang CFI in AOSP builds
+20. Clang ThinLTO build with a persistent ThinLTO cache and ccache, both cached in GitHub Actions for faster rebuilds
+
+### EROFS 6.6 backport
+
+The in-tree EROFS driver is replaced with the one from Linux 6.6.164, adapted to the 4.19 VFS (readpage/readpages instead of folios, old fs_context API). Compared with the stock 5.x-level driver it adds:
+
+- Compression: LZ4 and LZ4HC including big pclusters, DEFLATE (`CONFIG_EROFS_FS_ZIP_DEFLATE=y`) and MicroLZMA (`CONFIG_EROFS_FS_ZIP_LZMA=y`, `lib/xz` updated to 6.6)
+- Space saving layouts: ztailpacking, fragments (packed inode), global deduplication, chunk-based files
+- Long xattr name prefixes, POSIX ACLs and security labels
+- `O_DIRECT` reads of uncompressed files
+- Block sizes from 512 bytes to 4 KiB for uncompressed images (compressed images need 4 KiB blocks, as in upstream 6.6)
+
+Not ported, as they have no use on a phone: fscache/on-demand loading (needs cachefiles on-demand from 5.19) and DAX (needs persistent memory).
+
+Tested in QEMU (arm64, `cas` config) with 13 images covering all the formats above: sequential, reverse per-page, mmap, `O_DIRECT` and warm-cache reads all match the source data byte for byte, with no kernel warnings.
 
 ---
 
