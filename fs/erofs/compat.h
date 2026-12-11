@@ -131,4 +131,18 @@ static inline bool bio_in_atomic(void)
 #define BLK_OPEN_READ	FMODE_READ
 #endif
 
+/*
+ * 4.19 kvmalloc() passes __GFP_NOFAIL down to the high-order kmalloc
+ * attempt (WARN in the page allocator) and vmalloc cannot honour it.
+ * Retry a normal kvcalloc() instead, as later kernels do internally.
+ */
+static inline void *erofs_kvcalloc_nofail(size_t n, size_t size)
+{
+	void *p;
+
+	while (!(p = kvcalloc(n, size, GFP_KERNEL)))
+		schedule_timeout_uninterruptible(1);
+	return p;
+}
+
 #endif

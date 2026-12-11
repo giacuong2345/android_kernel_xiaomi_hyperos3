@@ -612,17 +612,6 @@ static int erofs_fc_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (err)
 		return err;
 
-	/*
-	 * The uncompressed read path of this backport maps one page to one
-	 * block, so only PAGE_SIZE blocks (what Android images use) are
-	 * accepted. Refuse anything else instead of misreading it.
-	 */
-	if (sbi->blkszbits != PAGE_SHIFT) {
-		errorf(fc, "unsupported blksize %u on this kernel",
-		       1U << sbi->blkszbits);
-		return -EINVAL;
-	}
-
 	if (sb->s_blocksize_bits != sbi->blkszbits) {
 		if (erofs_is_fscache_mode(sb)) {
 			errorf(fc, "unsupported blksize for fscache mode");

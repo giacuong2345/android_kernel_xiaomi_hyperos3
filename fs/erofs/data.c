@@ -380,10 +380,94 @@ static void erofs_raw_submit(struct erofs_raw_read_ctx *ctx)
 }
 
 /*
- * Read one page of an uncompressed file. Only block size == PAGE_SIZE is
- * accepted at mount time on this kernel, so a page maps to a single
- * extent: a hole, inline (tail-packed) metadata or a contiguous device
- * range that can be merged into the pending bio.
+ * Slow but simple path for block sizes below PAGE_SIZE (not used by
+ * Android images): fill the page block by block, copying each mapped
+ * block through the block device page cache.
+ */
+static int erofs_raw_read_page_small(struct page *page)
+{
+	struct inode *const inode = page->mapping->host;
+	struct super_block *const sb = inode->i_sb;
+	struct erofs_buf buf = __EROFS_BUF_INITIALIZER;
+	erofs_off_t pos = (erofs_off_t)page->index << PAGE_SHIFT;
+	unsigned int done = 0;
+	void *dst = kmap(page);
+	int err = 0;
+
+	while (done < PAGE_SIZE) {
+		struct erofs_map_blocks map = { .m_la = pos + done };
+		struct erofs_map_dev mdev;
+		erofs_off_t skip, len;
+		unsigned int bdbits;
+		void *src;
+
+		err = erofs_map_blocks(inode, &map);
+		if (err)
+			break;
+		if (!(map.m_flags & EROFS_MAP_MAPPED)) {
+			/* hole or beyond EOF: zero up to the next block */
+			len = sb->s_blocksize - erofs_blkoff(sb, pos + done);
+			if (map.m_plen && map.m_la + map.m_plen > pos + done)
+				len = map.m_la + map.m_plen - (pos + done);
+			len = min_t(erofs_off_t, len, PAGE_SIZE - done);
+			memset(dst + done, 0, len);
+			done += len;
+			continue;
+		}
+		skip = pos + done - map.m_la;
+		if (skip >= map.m_plen) {
+			DBG_BUGON(1);
+			err = -EFSCORRUPTED;
+			break;
+		}
+		mdev = (struct erofs_map_dev) {
+			.m_deviceid = map.m_deviceid,
+			.m_pa = map.m_pa + skip,
+		};
+		err = erofs_map_dev(sb, &mdev);
+		if (err)
+			break;
+		/* copy at most up to the end of this device block */
+		len = min_t(erofs_off_t, map.m_plen - skip,
+			    sb->s_blocksize - erofs_blkoff(sb, mdev.m_pa));
+		len = min_t(erofs_off_t, len, PAGE_SIZE - done);
+
+		/*
+		 * Address the device page cache in units of its own i_blkbits,
+		 * which need not match the EROFS block size; an aligned EROFS
+		 * block never crosses a page.
+		 */
+		if (!mdev.m_bdev) {
+			err = -EIO;
+			break;
+		}
+		buf.inode = mdev.m_bdev->bd_inode;
+		bdbits = buf.inode->i_blkbits;
+		src = erofs_bread(&buf, mdev.m_pa >> bdbits, EROFS_KMAP);
+		if (IS_ERR(src)) {
+			err = PTR_ERR(src);
+			break;
+		}
+		memcpy(dst + done, src + (mdev.m_pa & ((1ULL << bdbits) - 1)), len);
+		done += len;
+	}
+	erofs_put_metabuf(&buf);
+	kunmap(page);
+	if (err) {
+		SetPageError(page);
+		ClearPageUptodate(page);
+	} else {
+		flush_dcache_page(page);
+		SetPageUptodate(page);
+	}
+	unlock_page(page);
+	return err;
+}
+
+/*
+ * Read one page of an uncompressed file. With block size == PAGE_SIZE a
+ * page maps to a single extent: a hole, inline (tail-packed) metadata or
+ * a contiguous device range that can be merged into the pending bio.
  */
 static int erofs_raw_read_page(struct erofs_raw_read_ctx *ctx,
 			       struct page *page, unsigned int nr_pages)
@@ -400,6 +484,11 @@ static int erofs_raw_read_page(struct erofs_raw_read_ctx *ctx,
 	if (PageUptodate(page)) {
 		unlock_page(page);
 		return 0;
+	}
+
+	if (sb->s_blocksize_bits < PAGE_SHIFT) {
+		erofs_raw_submit(ctx);
+		return erofs_raw_read_page_small(page);
 	}
 
 	err = erofs_map_blocks(inode, &map);
@@ -547,12 +636,36 @@ static ssize_t erofs_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	if (!iov_iter_count(to))
 		return 0;
 
-	/*
-	 * No direct I/O: the 4.19 iomap direct I/O code does not cope with
-	 * this EROFS (inline tails BUG() there), and the previous in-tree
-	 * EROFS never offered it either, so opening with O_DIRECT keeps
-	 * failing with -EINVAL as before.
-	 */
+	if (iocb->ki_flags & IOCB_DIRECT) {
+		struct inode *inode = file_inode(iocb->ki_filp);
+		struct block_device *bdev = inode->i_sb->s_bdev;
+		unsigned int blksize_mask;
+
+		/*
+		 * The 4.19 iomap direct I/O code only handles inline data at
+		 * file offset 0 (and BUG()s otherwise), so tail-packed inodes
+		 * are served through the page cache instead.
+		 */
+		if (EROFS_I(inode)->datalayout == EROFS_INODE_FLAT_INLINE) {
+			iocb->ki_flags &= ~IOCB_DIRECT;
+			return generic_file_read_iter(iocb, to);
+		}
+
+		/* nothing to read at or past EOF, whatever the alignment */
+		if (iocb->ki_pos >= i_size_read(inode))
+			return 0;
+
+		if (bdev)
+			blksize_mask = bdev_logical_block_size(bdev) - 1;
+		else
+			blksize_mask = i_blocksize(inode) - 1;
+
+		if ((iocb->ki_pos | iov_iter_count(to) |
+		     iov_iter_alignment(to)) & blksize_mask)
+			return -EINVAL;
+
+		return iomap_dio_rw(iocb, to, &erofs_iomap_ops, NULL);
+	}
 	return generic_file_read_iter(iocb, to);
 }
 
@@ -561,6 +674,7 @@ const struct address_space_operations erofs_raw_access_aops = {
 	.readpage = erofs_readpage,
 	.readpages = erofs_readpages,
 	.bmap = erofs_bmap,
+	.direct_IO = noop_direct_IO,
 };
 
 #define erofs_file_mmap	generic_file_readonly_mmap
