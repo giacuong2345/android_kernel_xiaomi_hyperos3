@@ -42,6 +42,11 @@ on:
         required: true
         type: boolean
         default: true
+      dp:
+        description: 'Video out over USB-C (DisplayPort Alt Mode, experimental)'
+        required: true
+        type: boolean
+        default: false
       target_os:
         description: 'Target OS'
         required: true
@@ -125,6 +130,10 @@ jobs:
 
         if [ "${{ github.event.inputs.gpufloor }}" == "true" ]; then
           ARGS="$ARGS gpufloor"
+        fi
+
+        if [ "${{ github.event.inputs.dp }}" == "true" ]; then
+          ARGS="$ARGS dp"
         fi
 
         if [ "${{ github.event.inputs.target_os }}" != "both" ]; then

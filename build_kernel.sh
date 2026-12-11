@@ -8,7 +8,7 @@ set -e
 # ==========================================
 if [ -z "$1" ]; then
     echo "[!] Error: No device specified."
-    echo "Usage: $0 <device_name> [ksu] [miui|aosp]"
+    echo "Usage: $0 <device_name> [ksu] [droidspaces] [gpuoc] [gpufloor] [dp] [miui|aosp]"
     echo "Example: $0 lmi"
     echo "         $0 lmi ksu"
     echo "         $0 lmi ksu miui"
@@ -31,6 +31,7 @@ ENABLE_KSU=0
 ENABLE_DROIDSPACES=0
 ENABLE_GPUOC=0
 ENABLE_GPUFLOOR=0
+ENABLE_DP=0
 TARGET_OS="both"
 
 shift
@@ -41,6 +42,7 @@ for arg in "$@"; do
         droidspaces) ENABLE_DROIDSPACES=1 ;;
         gpuoc) ENABLE_GPUOC=1 ;;
         gpufloor) ENABLE_GPUFLOOR=1 ;;
+        dp) ENABLE_DP=1 ;;
         miui) TARGET_OS="miui" ;;
         aosp) TARGET_OS="aosp" ;;
     esac
@@ -214,10 +216,30 @@ if [ "${#GPU_PATCH_ARGS[@]}" -gt 0 ]; then
     echo " [*] Patching GPU frequency table: ${GPU_PATCH_ARGS[*]}"
     echo "==========================================="
     cp -a "$GPU_DTSI" "${GPU_DTSI}.orig"
-    # Restore the stock GPU table when the script exits, even on failure
-    trap 'if [ -f "${GPU_DTSI}.orig" ]; then mv -f "${GPU_DTSI}.orig" "$GPU_DTSI"; fi' EXIT
     python3 "$(dirname "$0")/patch_gpu_oc.py" "${GPU_PATCH_ARGS[@]}" "$GPU_DTSI"
 fi
+
+# ==========================================
+# Optional DisplayPort Alt Mode (video out over USB-C), experimental:
+#   dp -> enable the SoC DP block in <device>-sm8250.dtsi
+# ==========================================
+DP_DTSI="arch/arm64/boot/dts/vendor/qcom/${DEVICE_NAME}-sm8250.dtsi"
+if [ "$ENABLE_DP" -eq 1 ]; then
+    echo "==========================================="
+    echo " [*] Enabling DisplayPort Alt Mode in ${DP_DTSI}"
+    echo "==========================================="
+    cp -a "$DP_DTSI" "${DP_DTSI}.orig"
+    python3 "$(dirname "$0")/patch_dp_altmode.py" "$DP_DTSI"
+fi
+
+# Restore the patched device tree files when the script exits, even on failure
+restore_patched_dts() {
+    local f
+    for f in "$GPU_DTSI" "$DP_DTSI"; do
+        if [ -f "${f}.orig" ]; then mv -f "${f}.orig" "$f"; fi
+    done
+}
+trap restore_patched_dts EXIT
 
 # ==========================================
 # Modular Build Function
@@ -499,6 +521,9 @@ build_target() {
         fi
         if [ "$ENABLE_GPUFLOOR" -eq 1 ]; then
             KSU_ZIP_STR="${KSU_ZIP_STR}_GPULOW"
+        fi
+        if [ "$ENABLE_DP" -eq 1 ]; then
+            KSU_ZIP_STR="${KSU_ZIP_STR}_DP"
         fi
         local GIT_COMMIT_ID=$(git rev-parse --short=8 HEAD 2>/dev/null || echo "unknown")
         local OS_UPPER=$(echo "$OS_TYPE" | tr '[:lower:]' '[:upper:]')
