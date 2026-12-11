@@ -51,7 +51,7 @@ Below are some of the key features:
 14. [ADIOS](https://github.com/firelzrd/adios) (Adaptive Deadline I/O Scheduler, v3.3.0), set as the default MQ I/O scheduler (`CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y`)
 15. [LZ4KDR](https://github.com/firelzrd/zram-ir) (speed-tuned LZ4KD derivative, v1.3) compression for zRAM, available via crypto API (`CONFIG_CRYPTO_LZ4KDR=y`); default zRAM compressor in MIUI/HyperOS builds, LZ4 in AOSP builds
 16. [VPNHide Next](https://github.com/soranerai/vpnhide_next_backend) in-tree driver, hides defined interfaces from the network stack (socket, netlink, route, fib, bpf hooks), enabling VPN/connection-drop protection — enabled (`CONFIG_VPNHIDE=y`) for both AOSP and MIUI builds
-17. MGLRU (multi-generational LRU) and uclamp, enabled in MIUI/HyperOS builds (`CONFIG_LRU_GEN_ENABLED=y`, `CONFIG_UCLAMP_TASK_GROUP=y`)
+17. MGLRU (multi-generational LRU), enabled in MIUI/HyperOS builds (`CONFIG_LRU_GEN_ENABLED=y`). Task boosting uses schedtune (`/dev/stune`) with WALT, as in Xiaomi's own kernel; uclamp is left off because it disables schedtune
 18. Balanced for performance and battery: 250 Hz timer, power-efficient workqueues in MIUI/HyperOS builds, stock schedutil governor
 19. Security hardening kept on: `init_on_alloc` by default (`CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y`), KFENCE memory-error detection (`CONFIG_KFENCE=y`); Clang CFI in AOSP builds
 20. Clang ThinLTO build with a persistent ThinLTO cache and ccache, both cached in GitHub Actions for faster rebuilds

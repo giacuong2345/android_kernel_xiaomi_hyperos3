@@ -394,8 +394,6 @@ build_target() {
             -e WQ_POWER_EFFICIENT_DEFAULT \
             -e LRU_GEN \
             -e LRU_GEN_ENABLED \
-            -e UCLAMP_TASK \
-            -e UCLAMP_TASK_GROUP \
             -e SPECULATIVE_PAGE_FAULT \
             -e MEMCG_XIAOMI_COMPAT
 
@@ -447,6 +445,13 @@ build_target() {
     # We always need to re-evaluate dependencies because BBG is injected unconditionally
     echo "[*] Updating config (make olddefconfig)..."
     make "${MAKE_OPTS[@]}" olddefconfig
+
+    # HyperOS on this kernel expects schedtune (/dev/stune) with WALT, as
+    # in Xiaomi's own build. UCLAMP_TASK turns SCHED_TUNE off.
+    if grep -q '^CONFIG_SCHED_WALT=y' "${OUT_DIR}/.config" && \
+       ! grep -q '^CONFIG_SCHED_TUNE=y' "${OUT_DIR}/.config"; then
+        echo "[!] WARNING: SCHED_TUNE is off (UCLAMP_TASK enabled?); HyperOS's /dev/stune boosts will not work"
+    fi
 
     # ----------------------------------------------------
     # Compilation
