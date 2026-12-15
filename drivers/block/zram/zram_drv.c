@@ -2112,8 +2112,11 @@ static int recompress_slot(struct zram *zram, u32 index, struct page *page,
 		ret = zcomp_compress(zstrm, src, &comp_len_new);
 		kunmap_atomic(src);
 		if (ret) {
+			/* incompressible for this algorithm: try the next */
+			ret = 0;
 			zcomp_stream_put(comp);
-			return ret;
+			zstrm = NULL;
+			continue;
 		}
 
 		class_index_new = zs_lookup_class_index(zram->mem_pool,
@@ -2585,12 +2588,18 @@ compress_again:
 	ret = zcomp_compress(zstrm, src, &comp_len);
 	kunmap_atomic(src);
 
+	/*
+	 * Some backends (lz4kdr) return an error for incompressible data
+	 * instead of a length.  Store such a page uncompressed as a huge
+	 * object: the read path copies PAGE_SIZE objects back verbatim, so
+	 * the compressed buffer is never used.  Failing the write here
+	 * instead makes swap I/O fail and floods the log.
+	 */
 	if (unlikely(ret)) {
-		zcomp_stream_put(zram->comp);
-		pr_err("Compression failed! err=%d\n", ret);
-		if (entry)
-			zram_entry_free(zram, entry);
-		return ret;
+		pr_debug("compression failed (%d), storing page uncompressed\n",
+			 ret);
+		ret = 0;
+		comp_len = PAGE_SIZE;
 	}
 
 	if (comp_len >= huge_class_size)
