@@ -66,6 +66,15 @@ if [ -z "$CCACHE_EXEC" ]; then
 fi
 
 export USE_CCACHE=1
+
+# The setup scripts below are piped into bash, so a failed download is not an
+# error for the shell. Stop instead of shipping a kernel without the component.
+require_component() { # <name> <path that its setup creates>
+    if [ ! -e "$2" ]; then
+        echo "[!] Error: $1 setup failed ($2 is missing)."
+        exit 1
+    fi
+}
 # The toolchain is unpacked fresh on CI, so its mtime changes every run and
 # ccache's default compiler check would treat it as a new compiler. Identify
 # it by its version string instead.
@@ -89,6 +98,7 @@ if [ "$ENABLE_KSU" -eq 1 ]; then
     echo "==========================================="
     echo "[*] Downloading and running BakaSU remote setup script..."
     curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash
+    require_component BakaSU drivers/kernelsu/Kconfig
     echo "[+] KernelSU (BakaSU) setup finished."
 
     # Expose SUSFS getpriority UID filter (present in kernel code but missing
@@ -138,6 +148,7 @@ PYEOF
     # Use NoMount master: the dev branch follows the VFS renames of mainline
     # 6.16+ (struct qstr name_snapshot) and may not build on this 4.19 tree.
     curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -s master
+    require_component NoMount fs/nomount/Kconfig
     echo "[+] NoMount setup finished."
 
     # Capture BakaSU version for display in CI logs/artifacts
@@ -165,7 +176,8 @@ echo "==========================================="
 echo " [*] Initializing Baseband-guard Setup"
 echo "==========================================="
 echo "[*] Downloading and running Baseband-guard remote setup script..."
-wget -O- https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh | bash
+curl -LSs "https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh" | bash
+require_component Baseband-guard security/baseband-guard/Kconfig
 
 echo "[*] Patching security/Kconfig for baseband_guard..."
 sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig

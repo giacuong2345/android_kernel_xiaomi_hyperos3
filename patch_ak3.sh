@@ -58,6 +58,6 @@ flash_boot;
 flash_generic dtbo;
 ## end boot install
 AKEOF
-# substitute device name (already applied by build_kernel.sh sed before this, keep safe)
+# substitute device name (exported by build_kernel.sh)
 sed -i "s/@DEVICE_NAME@/${DEVICE_NAME:-alioth}/" "$f"
 echo "patched ok"
