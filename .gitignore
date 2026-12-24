@@ -138,3 +138,5 @@ kernel/configs/android-*.cfg
 
 out_miui/
 out_aosp/
+/.bakasu_version*
+/.streak_versions

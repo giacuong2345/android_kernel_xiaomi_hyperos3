@@ -49,13 +49,14 @@ Below are some of the key features:
 12. [POC](https://github.com/firelzrd/poc-selector) (Piece-Of-Cake) fast idle-CPU selector, all static keys enabled by default
 13. [reflex](https://github.com/firelzrd/reflex) cpufreq governor (v0.4.0), built-in as an available option, not default (`CONFIG_CPU_FREQ_GOV_REFLEX=y`); default governor is stock schedutil (`CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y`)
 14. [ADIOS](https://github.com/firelzrd/adios) (Adaptive Deadline I/O Scheduler, v3.3.0), set as the default MQ I/O scheduler (`CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y`)
-15. [LZ4KDR](https://github.com/firelzrd/zram-ir) (speed-tuned LZ4KD derivative, v1.3) compression for zRAM, available via crypto API (`CONFIG_CRYPTO_LZ4KDR=y`); default zRAM compressor in MIUI/HyperOS builds, LZ4 in AOSP builds
+15. [LZ4KDR](https://github.com/firelzrd/zram-ir) (speed-tuned LZ4KD derivative, v1.5) compression for zRAM, available via crypto API (`CONFIG_CRYPTO_LZ4KDR=y`); default zRAM compressor in MIUI/HyperOS builds, LZ4 in AOSP builds
 16. [VPNHide Next](https://github.com/soranerai/vpnhide_next_backend) in-tree driver, hides defined interfaces from the network stack (socket, netlink, route, fib, bpf hooks), enabling VPN/connection-drop protection — enabled (`CONFIG_VPNHIDE=y`) for both AOSP and MIUI builds
 17. MGLRU (multi-generational LRU), enabled in MIUI/HyperOS builds (`CONFIG_LRU_GEN_ENABLED=y`). Task boosting uses schedtune (`/dev/stune`) with WALT, as in Xiaomi's own kernel; uclamp is left off because it disables schedtune
 18. Balanced for performance and battery: 250 Hz timer, power-efficient workqueues in MIUI/HyperOS builds, stock schedutil governor
 19. Security hardening kept on: `init_on_alloc` by default (`CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y`), KFENCE memory-error detection (`CONFIG_KFENCE=y`); Clang CFI in AOSP builds
 20. Clang ThinLTO build with a persistent ThinLTO cache and ccache, both cached in GitHub Actions for faster rebuilds
-21. CH340/CH341 USB serial driver (`CONFIG_USB_SERIAL_CH341=y`) for cheap Arduino/ESP32 boards over OTG; CP210x and FTDI were already built in
+21. Security and stability fixes from the CIP 4.19 tree (`linux-4.19.y-cip`, plus the fixes queued in `linux-4.19.y-st-rc` up to 2026-12-10 that touch code built for these devices)
+22. CH340/CH341 USB serial driver (`CONFIG_USB_SERIAL_CH341=y`) for cheap Arduino/ESP32 boards over OTG; CP210x and FTDI were already built in
 
 ### zRAM recompression
 
@@ -70,7 +71,7 @@ cat /sys/block/zram0/recomp_stat   # pages recompressed so far
 
 ### EROFS 6.6 backport
 
-The in-tree EROFS driver is replaced with the one from Linux 6.6.164, adapted to the 4.19 VFS (readpage/readpages instead of folios, old fs_context API). Compared with the stock 5.x-level driver it adds:
+The in-tree EROFS driver is replaced with the one from Linux 6.6.166, adapted to the 4.19 VFS (readpage/readpages instead of folios, old fs_context API). Compared with the stock 5.x-level driver it adds:
 
 - Compression: LZ4 and LZ4HC including big pclusters, DEFLATE (`CONFIG_EROFS_FS_ZIP_DEFLATE=y`) and MicroLZMA (`CONFIG_EROFS_FS_ZIP_LZMA=y`, `lib/xz` updated to 6.6)
 - Space saving layouts: ztailpacking, fragments (packed inode), global deduplication, chunk-based files
@@ -134,16 +135,15 @@ Tested in QEMU (arm64, `cas` config) with 13 images covering all the formats abo
    sudo yum install wget bc openssl-devel ccache tar
    ```
 
-   Note: `ccache` is enabled in `build.sh` (`$HOME/.cache/ccache_mikernel`). You may remove/modify it.
+   Note: `ccache` is enabled in `build_kernel.sh` (`$HOME/.cache/ccache_mikernel`). You may remove/modify it.
 
-2. Download [ZyC-Clang v16](https://github.com/ZyCromerZ/Clang/releases/tag/16.0.6-20260807-release) toolchain:
+2. Download the AOSP Clang 20 toolchain (clang-r547379), the same one GitHub Actions uses, into `~/clang`:
    ```
-   mkdir zyc-clang
-   cd zyc-clang
-   wget https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz
-   tar -zxvf Clang-16.0.6-20260807.tar.gz
-   cd ..
+   mkdir -p ~/clang && cd ~/clang
+   wget -O clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/70a12c4fe88940ab2b0e6d763492dffa2f07e15a/clang-r547379.tar.gz"
+   tar -xzf clang.tar.gz && rm clang.tar.gz
    ```
+   `TOOLCHAIN_BIN` selects another toolchain (default `$HOME/clang/bin`).
 
 3. Build:
    - Without KernelSU:

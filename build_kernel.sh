@@ -135,9 +135,8 @@ PYEOF
     echo " [*] Initializing NoMount Setup"
     echo "==========================================="
     echo "[*] Downloading and running NoMount remote setup script..."
-    # Pin NoMount to master (v2.1.1). Upstream dev moved to mainline 6.16+
-    # VFS renames (struct qstr name_snapshot), which breaks the build on this
-    # 4.19 tree at fs/nomount/nomount.c:1373. master is safe.
+    # Use NoMount master: the dev branch follows the VFS renames of mainline
+    # 6.16+ (struct qstr name_snapshot) and may not build on this 4.19 tree.
     curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -s master
     echo "[+] NoMount setup finished."
 
@@ -171,6 +170,27 @@ wget -O- https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh | bash
 echo "[*] Patching security/Kconfig for baseband_guard..."
 sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
 echo "[+] Baseband-guard setup finished."
+
+# ==========================================
+# Component versions (KernelSU, NoMount and Baseband-guard follow upstream, so
+# they are only known now). Packed into the zip; the ROM port shows them.
+# ==========================================
+git_version() { # <dir>
+    git -C "$1" log -1 --date=short --format='%h %cd' 2>/dev/null || echo "?"
+}
+{
+    echo "kernel=$(make -s kernelversion 2>/dev/null)$(cat localversion-cip localversion-st 2>/dev/null | tr -d '\n')"
+    echo "commit=$(git log -1 --date=short --format='%h %cd' 2>/dev/null)"
+    if [ "$ENABLE_KSU" -eq 1 ]; then
+        echo "bakasu=${BAKASU_VERSION:-?} (${BAKASU_VERSION_CODE:-?})"
+        echo "susfs=$(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' include/linux/susfs.h)"
+        echo "nomount=$(git -C NoMount describe --tags 2>/dev/null || git_version NoMount)"
+    fi
+    echo "baseband-guard=$(git_version Baseband-guard)"
+    echo "vpnhide=$(sed -n 's/^#define VPNHIDE_VERSION_CODE //p' security/vpnhide/vpnhide_uapi.h)"
+    echo "lz4kdr=$(sed -n 's/^#define LZ4KDR_VERSION[[:space:]]*"\(.*\)"/\1/p' lib/lz4kdr/version.h)"
+} > .streak_versions
+cat .streak_versions
 echo "==========================================="
 
 # ==========================================
@@ -183,14 +203,7 @@ rm -rf anykernel
 echo "[*] Cloning AnyKernel3..."
 git clone https://github.com/osm0sis/AnyKernel3 -b master --single-branch --depth=1 anykernel
 echo "[+] AnyKernel3 cloned successfully."
-echo "[*] Adjusting AnyKernel3..."
-sed -i "s/^device\.name1=.*/device.name1=${DEVICE_NAME}/" anykernel/anykernel.sh
-# Use boot partition name (auto-detect) + slot auto, matching the last known-good AK3 config that flashed successfully via recovery
-sed -i 's|^BLOCK=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|BLOCK=boot;|' anykernel/anykernel.sh
-sed -i 's/^IS_SLOT_DEVICE=0;/IS_SLOT_DEVICE=auto;/' anykernel/anykernel.sh
-# Rebrand flash-time kernel.string (shown by ui_print) - drop the old APTKernel/ApartTUSITU branding
-sed -i 's/^kernel.string=.*/kernel.string=Streak by Zero1/' anykernel/anykernel.sh
-echo "[*] AnyKernel3 adjusted successfully."
+cp .streak_versions anykernel/streak_versions.txt
 
 # Replace the osm0sis default boot-install flow (dump_boot/write_boot) with an
 # AstideLabs-style flow that moves kernels/$os/Image into $AKHOME/Image and
