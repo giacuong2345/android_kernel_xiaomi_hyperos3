@@ -82,8 +82,8 @@ static int sg_set_timeout(struct request_queue *q, int __user *p)
 	if (timeout < 0)
 		return -EIO;
 
-	q->sg_timeout = min(clock_t_to_jiffies(timeout),
-			    min(UINT_MAX, MAX_JIFFY_OFFSET));
+	q->sg_timeout = min_t(unsigned long, clock_t_to_jiffies(timeout),
+			      min_t(unsigned long, UINT_MAX, MAX_JIFFY_OFFSET));
 	return 0;
 }
 

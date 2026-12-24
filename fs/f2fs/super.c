@@ -3628,8 +3628,10 @@ skip_cross:
 	 */
 	ckpt_size = (unsigned long long)(cp_payload + 1) * F2FS_BLKSIZE;
 	if (__is_set_ckpt_flags(ckpt, CP_LARGE_NAT_BITMAP_FLAG)) {
+		/* the checksum sits in front of the bitmaps */
 		nat_end = offsetof(struct f2fs_checkpoint,
-				   sit_nat_version_bitmap) + nat_bitmap_size;
+				   sit_nat_version_bitmap) +
+			  sizeof(__le32) + nat_bitmap_size;
 		sit_end = nat_end + sit_bitmap_size;
 	} else if (cp_payload > 0) {
 		nat_end = offsetof(struct f2fs_checkpoint,
@@ -3642,8 +3644,7 @@ skip_cross:
 	}
 
 	if (sit_end > ckpt_size || nat_end > ckpt_size) {
-		f2fs_msg(sbi->sb, KERN_ERR,
-			"Bitmaps do not fit the checkpoint pack: sit ends at %llu, nat at %llu, pack is %llu bytes",
+		f2fs_err(sbi, "Bitmaps do not fit the checkpoint pack: sit ends at %llu, nat at %llu, pack is %llu bytes",
 			sit_end, nat_end, ckpt_size);
 		return 1;
 	}
