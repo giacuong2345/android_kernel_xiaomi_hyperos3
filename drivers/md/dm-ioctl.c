@@ -772,6 +772,7 @@ static int dev_create(struct file *filp, struct dm_ioctl *param, size_t param_si
 		dm_destroy(md);
 		return r;
 	}
+	dm_announce(md);
 
 	param->flags &= ~DM_INACTIVE_PRESENT_FLAG;
 
@@ -2059,6 +2060,8 @@ int dm_ioctl_export(struct mapped_device *md, const char *name,
 		DMERR("%s: could not bind to '%s'", dm_device_name(md), name);
 		goto out;
 	}
+
+	dm_announce(md);
 
 	/* Let udev know we've changed. */
 	dm_kobject_uevent(md, KOBJ_CHANGE, dm_get_event_nr(md));

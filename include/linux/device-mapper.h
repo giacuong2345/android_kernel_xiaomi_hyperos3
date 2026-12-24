@@ -389,6 +389,7 @@ void dm_consume_args(struct dm_arg_set *as, unsigned num_args);
  */
 #define DM_ANY_MINOR (-1)
 int dm_create(int minor, struct mapped_device **md);
+void dm_announce(struct mapped_device *md);
 
 /*
  * Reference counting for md.

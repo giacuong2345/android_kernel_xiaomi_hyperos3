@@ -641,8 +641,10 @@ static void register_disk(struct device *parent, struct gendisk *disk)
 
 exit:
 	/* announce disk after possible partitions are created */
-	dev_set_uevent_suppress(ddev, 0);
-	kobject_uevent(&ddev->kobj, KOBJ_ADD);
+	if (!(disk->flags & GENHD_FL_DELAY_ADD_UEVENT)) {
+		dev_set_uevent_suppress(ddev, 0);
+		kobject_uevent(&ddev->kobj, KOBJ_ADD);
+	}
 
 	/* announce possible partitions */
 	disk_part_iter_init(&piter, disk, 0);

@@ -1957,6 +1957,8 @@ static struct mapped_device *alloc_dev(int minor)
 	}
 	md->dax_dev = dax_dev;
 
+	/* No name yet: dm_announce() sends the "add" uevent */
+	md->disk->flags |= GENHD_FL_DELAY_ADD_UEVENT;
 	add_disk_no_queue_reg(md->disk);
 	format_dev_t(md->name, MKDEV(_major, minor));
 
@@ -3072,6 +3074,19 @@ int dm_kobject_uevent(struct mapped_device *md, enum kobject_action action,
 	memalloc_noio_restore(noio_flag);
 
 	return r;
+}
+
+/*
+ * Tell userspace about a new device once its name and uuid can be looked up.
+ * Sent any earlier, ueventd finds no name and gives the node the default
+ * permissions and SELinux label.
+ */
+void dm_announce(struct mapped_device *md)
+{
+	struct device *ddev = disk_to_dev(md->disk);
+
+	dev_set_uevent_suppress(ddev, 0);
+	kobject_uevent(&ddev->kobj, KOBJ_ADD);
 }
 
 uint32_t dm_next_uevent_seq(struct mapped_device *md)
