@@ -1284,7 +1284,13 @@ extern void susfs_spoof_uname(struct new_utsname* tmp);
 			!strncmp(current->comm, "netbpfload", 10) ||
 			!strncmp(current->comm, "netd", 4) ||
 			!strncmp(current->comm, "uprobestats", 11)) {
-			strcpy(tmp.release, "5.15.207");
+			/*
+			 * Claim the oldest kernel Android 17 accepts, not a
+			 * newer one: the loaders pick programs by this number,
+			 * and a program for a kernel newer than our BPF code
+			 * fails to load, which reboots the phone in a loop.
+			 */
+			strcpy(tmp.release, "5.10.252");
 			pr_info("fake uname: %s/%d release=%s\n",
 				current->comm, current->pid, tmp.release);
 		}
