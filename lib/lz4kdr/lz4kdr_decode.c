@@ -3,10 +3,10 @@
  * LZ4KDR -- speed-tuned derivative of Huawei LZ4KD.
  * See include/linux/lz4kdr.h for the attribution note.
  *
- * Decoder: byte-for-byte unchanged from upstream LZ4KD's algorithm --
- * none of the four validated speedups this fork carries touch decode,
- * only the encoder's internal search behavior changed. Renamed
- * lz4kd_* -> lz4kdr_* for the exported symbols only.
+ * Decoder: unchanged from upstream LZ4KD's algorithm except for the
+ * end-of-page match copy in out_repeat_slow() -- none of the encoder
+ * speedups this fork carries touch decode, and the compressed format
+ * is unchanged. Renamed lz4kd_* -> lz4kdr_* for the exported symbols.
  */
 
 #if !defined(__KERNEL__)
@@ -54,7 +54,8 @@ enum {
 	NR_COPY_MIN = 16,
 	R_COPY_MIN = 16,
 	R_COPY_SAFE = R_COPY_MIN - 1,
-	R_COPY_SAFE_2X = (R_COPY_MIN << 1) - 1
+	R_COPY_SAFE_2X = (R_COPY_MIN << 1) - 1,
+	R_COPY_DOUBLING_MIN = 64
 };
 
 static bool out_non_repeat(
@@ -116,6 +117,40 @@ static void out_repeat_overlap(
 	while_lt_copy_2x_as_x2(out_at, out_from, out_copy_end, R_COPY_MIN);
 }
 
+/* copy whole chunks only: nothing is written at or past dst_end */
+inline static void copy_x_within(
+	uint8_t **dst,
+	const uint8_t **src,
+	const uint8_t *const dst_end,
+	const size_t copy_min)
+{
+	while (*dst + copy_min <= dst_end) {
+		m_copy(*dst, *src, copy_min);
+		*dst += copy_min;
+		*src += copy_min;
+	}
+}
+
+/*
+ * The bytes between src and dst repeat with a period of (dst - src), so
+ * each copy may take all of them and the distance doubles every round.
+ * The two ranges never overlap, and nothing is written past dst + total.
+ */
+static void copy_doubling(
+	uint8_t *dst,
+	const uint8_t *src,
+	size_t total)
+{
+	while (total > (size_t)(dst - src)) {
+		const size_t available = dst - src;
+
+		m_copy(dst, src, available);
+		dst += available;
+		total -= available;
+	}
+	m_copy(dst, src, total);
+}
+
 static bool out_repeat_slow(
 	uint_fast32_t r_bytes_max,
 	uint_fast32_t offset,
@@ -132,9 +167,25 @@ static bool out_repeat_slow(
 		if (offset == 1) {
 			m_set(out_at, *out_from, r_bytes_max);
 		} else {
-			do
+			/*
+			 * Too close to the end of the page for the paths that
+			 * copy past out_copy_end. A long match reaching the
+			 * end of the page gets here for its whole length, so
+			 * copy it in growing blocks, and a short one by chunks
+			 * as far as the offset allows.
+			 */
+			if (r_bytes_max >= R_COPY_DOUBLING_MIN) {
+				copy_doubling(out_at, out_from, r_bytes_max);
+				return true;
+			}
+			if (offset >= R_COPY_MIN)
+				copy_x_within(&out_at, &out_from, out_copy_end,
+					      R_COPY_MIN);
+			else if (offset >= (R_COPY_MIN >> 1))
+				copy_x_within(&out_at, &out_from, out_copy_end,
+					      R_COPY_MIN >> 1);
+			while (out_at < out_copy_end)
 				*out_at++ = *out_from++;
-			while (out_at < out_copy_end);
 		}
 	}
 	return true;

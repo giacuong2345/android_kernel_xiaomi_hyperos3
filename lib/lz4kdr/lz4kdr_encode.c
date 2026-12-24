@@ -4,17 +4,17 @@
  * lz4kdr.h for the attribution note and lz4kdr_decode.c's header for
  * why decode is untouched.
  *
- * This encoder carries five changes vs. upstream LZ4KD, each
+ * This encoder carries four changes vs. upstream LZ4KD, each
  * independently measured positive across four synthetic benchmark
  * corpora (zero/high/medium/low compressibility) AND three real-world
- * corpora (a compiled executable, an already-compressed video, real
+ * corpora (the head of an ELF file, an already-compressed video, real
  * prose/markup text) before being combined here -- see the "lz4kdr"
  * userspace benchmark suite this was validated against and
  * lz4kd_extreme_optimization_ideas.md for the full writeup. Every
  * change is called out inline where it occurs:
  *
- *   1. No per-call memset() of the hash table; a branchless q<r guard
- *      in the probe loop takes over the safety argument instead.
+ *   1. Removed again: the hash table is cleared for every page, as
+ *      upstream does. See the comment in lz4kdr_encode().
  *   2. HT_LOG2 12->10: 8KB->2KB hash table (a real CR/speed trade,
  *      the only one of these changes with a downside -- see the
  *      comment on HT_LOG2 below).
@@ -47,25 +47,27 @@
  * which removes the only call site CRC32 would have sped up) -- were
  * also implemented, benchmarked, and REMOVED. The AVX2 scan was a
  * huge win on the synthetic zero/high corpora (+40-54%, +61-90% on
- * top of changes 1-5) but a real 7-24% REGRESSION on real compiled-
- * executable data in every combination tested: matches in real
- * machine code rarely run past a handful of bytes, so the vector
- * path's fixed load+compare+movemask cost gets paid on nearly every
- * match found and essentially never amortized -- wider vectors made
- * this *worse* (AVX-512 regressed executables more than AVX2, which
- * regressed them more than SSE2). Two rounds of heuristic gating (an
+ * top of changes 1-5) but a 7-24% REGRESSION on the "exe" corpus in
+ * every combination tested, because matches there are short and the
+ * vector path's fixed load+compare+movemask cost is never amortized;
+ * wider vectors made this *worse* (AVX-512 regressed more than AVX2,
+ * which regressed more than SSE2). Two rounds of heuristic gating (an
  * 8-byte peek before committing to the vector loop, then a page-level
  * adaptive on/off streak mirroring change 3's mechanism) only
  * partially closed the gap, down to a residual ~8-10% regression at
  * best, and the page-level version underperformed the simpler
- * per-match peek. Rather than ship a partial fix for a real
- * regression on an extremely common real-world zram content type
- * (compiled code -- shared libraries, executables), it was dropped
- * entirely. If revisiting this, the interesting open question is
- * whether a per-block cheap classifier decided *before* compression
- * starts (rather than gating each individual match) could tell long-
- * match-heavy pages (worth vectorizing) apart from short-match-heavy
- * ones (not) accurately enough to be worth the complexity.
+ * per-match peek, so it was dropped.
+ *
+ * That "exe" corpus later turned out to be the first 4 MiB of
+ * /usr/bin/containerd, which is nearly all .rela.dyn and not machine
+ * code, so these numbers say nothing about real code. The vector scan
+ * has not been re-measured on real code, and would need
+ * kernel_fpu_begin() in the kernel anyway. If revisiting this, the
+ * interesting open question is whether a per-block cheap classifier
+ * decided *before* compression starts (rather than gating each
+ * individual match) could tell long-match-heavy pages (worth
+ * vectorizing) apart from short-match-heavy ones (not) accurately
+ * enough to be worth the complexity.
  */
 
 #if !defined(__KERNEL__)
@@ -247,7 +249,7 @@ int lz4kdr_out_tail(
 			nr_log2, off_log2);
 }
 
-static uint8_t *out_non_repeat(
+static __always_inline uint8_t *out_non_repeat(
 	uint8_t *out_at,
 	uint8_t *const out_end,
 	uint_fast32_t utag,
@@ -284,7 +286,7 @@ inline static uint8_t *out_r_bytes_left(
 		out_at : out_size_bytes(out_at, r_bytes_max - REPEAT_MIN - r_mask);
 }
 
-static uint8_t *out_repeat(
+static __always_inline uint8_t *out_repeat(
 	uint8_t *out_at,
 	uint_fast32_t utag,
 	uint_fast32_t r_bytes_max,
@@ -347,7 +349,7 @@ uint8_t *lz4kdr_out_tuple(
 				nr_log2, off_log2);
 }
 
-static const uint8_t *repeat_end(
+static __always_inline const uint8_t *repeat_end(
 	const uint8_t *q,
 	const uint8_t *r,
 	const uint8_t *const in_end_safe,
@@ -356,9 +358,9 @@ static const uint8_t *repeat_end(
 	q += REPEAT_MIN;
 	r += REPEAT_MIN;
 	/* An AVX2 32B-at-a-time vector compare lived here; removed after
-	 * real-world benchmarking found it regressed compiled-executable
-	 * data 7-24% (see the top-of-file comment) -- back to upstream
-	 * LZ4KD's original scalar 8B loop, unmodified. */
+	 * it regressed the "exe" corpus 7-24% (see the top-of-file comment
+	 * for what that corpus really was) -- back to upstream LZ4KD's
+	 * original scalar 8B loop, unmodified. */
 	do {
 		const uint64_t x = read8_at(q) ^ read8_at(r);
 		if (x) {
@@ -441,31 +443,12 @@ static int encode_any(
 		uint_fast32_t r_bytes_max = 0;
 		while (true) {
 			/*
-			 * change 1: q<r guard against stale ht[] entries.
-			 * `state` is no longer memset per-call (see
-			 * lz4kdr_encode() below); a hash bucket may still
-			 * hold an offset left over from a PAST call. That
-			 * offset is always < BLOCK_4KB (a uint16_t written
-			 * only as r-in0, with in_max capped at 4096), so
-			 * q=in0+ht[h] can never read out of bounds -- but it
-			 * could point AHEAD of the current r (q>=r), which
-			 * would make utag=u_32(r-q) wrap and corrupt the
-			 * 12-bit offset field written into the compressed
-			 * stream. The q<r guard rejects exactly that case;
-			 * anything that also passes equal4()/equal4pv() is a
-			 * real, correct match against live buffer content --
-			 * this doesn't depend on the table ever having been
-			 * cleared, only on this one inequality. (Combined
-			 * via `&`, not `&&`: the naive short-circuit form
-			 * compiles to two separately-predicted branches, and
-			 * q<r's outcome is NOT well-predicted once the table
-			 * isn't reset every call -- that cost more in
-			 * mispredictions than the memset saved on non-trivial
-			 * data. `&` forces a single, well-predicted branch,
-			 * same branch count as upstream had.) This guard
-			 * applies to both of change 4's probes below, same as
-			 * it did to the two separate hashed() calls it
-			 * replaced.
+			 * ht[] is cleared per page and holds only positions
+			 * already passed, or 0, and r starts at in0 + 1, so
+			 * q < r always holds here and no check is needed.
+			 * lz4kdr_encode() must keep clearing the table: a stale
+			 * entry could give q >= r, and r - q would then wrap
+			 * and corrupt the offset written to the stream.
 			 */
 			/*
 			 * change 4: one 8-byte read feeds BOTH this
@@ -485,7 +468,7 @@ static int encode_any(
 				const uint_fast32_t h0 = hash64v_5b(v, HT_LOG2);
 				q = in0 + ht[h0];
 				ht[h0] = (uint16_t)(r - in0);
-				if ((q < r) & equal4pv(q, v))
+				if (equal4pv(q, v))
 					break;
 				++r;
 				{
@@ -493,7 +476,7 @@ static int encode_any(
 					const uint_fast32_t h1 = hash64v_5b(v1, HT_LOG2);
 					q = in0 + ht[h1];
 					ht[h1] = (uint16_t)(r - in0);
-					if ((q < r) & equal4pv(q, v1))
+					if (equal4pv(q, v1))
 						break;
 				}
 			}
@@ -559,10 +542,13 @@ int lz4kdr_encode(
 		out_limit = (unsigned)io_min;
 	if (unlikely(nr_encoded_bytes_max(in_max, NR_4KB_LOG2) > out_max))
 		return 0;
-	/* change 1: memset(state) removed -- safety now rests on the q<r
-	 * guard in encode_any()'s probe loop, above. The caller must still
-	 * zero `state` once at allocation time (cold start); see
-	 * backend_lz4kdr.c's create_ctx, which kzalloc()s it. */
+	/*
+	 * Clear per page: encode_any() relies on this for q < r. Measured
+	 * faster than keeping the table across pages (about 13% fewer
+	 * cycles on real data at 2 KB, for a reason not yet identified)
+	 * and it makes the output depend on the page alone.
+	 */
+	memset(state, 0, encode_state_bytes_min());
 	*((uint8_t*)out) = 0; /* lz4kdr header */
 	{
 		int ret;

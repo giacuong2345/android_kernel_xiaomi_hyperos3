@@ -42,12 +42,9 @@ unsigned lz4kdr_encode_state_bytes_min(void);
  *        out_limit, or wouldn't fit out_max at all).
  *   < 0  failure (bad arguments, or in_max > 4096).
  *
- * `state` must be >= lz4kdr_encode_state_bytes_min() bytes and must be
- * zeroed once by the caller before its first use (e.g. right after
- * allocation) -- lz4kdr does NOT re-zero it on every call, unlike
- * upstream LZ4KD. See lz4kdr_encode.c's probe-loop comment for why
- * that's still always correct: it never reads a byte it hasn't proven
- * is in-bounds and behind the current search position.
+ * `state` must be >= lz4kdr_encode_state_bytes_min() bytes. Its
+ * contents need no initialization: lz4kdr_encode() clears it on every
+ * call.
  *
  * `out_limit`, if nonzero and less than min(in_max, out_max), lets the
  * encoder bail out early once it's clear the result won't beat that
