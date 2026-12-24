@@ -392,7 +392,7 @@ static int steam_battery_register(struct steam_device *steam)
 			&steam->battery_desc, &battery_cfg);
 	if (IS_ERR(battery)) {
 		ret = PTR_ERR(battery);
-		devm_kfree(&steam->hdev->dev, steam->battery_desc.name);
+		devm_kfree(&steam->hdev->dev, (void *)steam->battery_desc.name);
 		hid_err(steam->hdev,
 				"%s:power_supply_register failed with error %d\n",
 				__func__, ret);
@@ -517,7 +517,7 @@ static void steam_battery_unregister(struct steam_device *steam)
 	RCU_INIT_POINTER(steam->battery, NULL);
 	synchronize_rcu();
 	power_supply_unregister(battery);
-	devm_kfree(&steam->hdev->dev, steam->battery_desc.name);
+	devm_kfree(&steam->hdev->dev, (void *)steam->battery_desc.name);
 }
 
 static int steam_register(struct steam_device *steam)
