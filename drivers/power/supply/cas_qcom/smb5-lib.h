@@ -156,8 +156,9 @@ enum print_reason {
 #define TYPEC_HIGH_CURRENT_UA		3000000
 #define PD_UNVERIFED_CURRENT		6000000
 /*
- * Third-party PPS source: what the battery profile (soc-fcc-ranges) allows up
- * to 55% charge. The SOC, voltage, JEITA and thermal limits still apply.
+ * Third-party PPS source: the battery profile allows this much up to 8.7 V
+ * (step-chg-ranges). That table, JEITA and the thermal levels lower it while
+ * charging; soc-fcc-ranges is only looked up once, when the cable goes in.
  */
 #define PD_UNVERIFED_PPS_CURRENT	8000000
 #define FLOAT_CHARGER_UA		1000000
