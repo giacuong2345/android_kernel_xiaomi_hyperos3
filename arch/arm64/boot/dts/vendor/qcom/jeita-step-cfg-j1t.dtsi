@@ -41,11 +41,14 @@ qcom,j1t {
 				8001000  9000000   35
 				9001000  10000000  40
 				10001000 12000000 100 >;
-	qcom,soc-fcc-ranges = <	0   20	12000000
-				21  30	10000000
-				31  55  8000000
-				56  70	6000000
-				71  80	5000000
+	/*
+	 * Looked up once, when the cable goes in. step-chg-ranges lowers the
+	 * current by voltage during the charge, whatever the starting level.
+	 */
+	qcom,soc-fcc-ranges = <	0   30	12000000
+				31  55  10000000
+				56  70	8000000
+				71  80	6000000
 				81  90	4000000
 				91  100	3000000>;
 	qcom,cold-step-chg-ranges = <6000000  8499000  1090000
