@@ -868,6 +868,14 @@ static int smb5_config_iterm(struct smb_charger *chg, int hi_thresh, int low_thr
 	return 0;
 }
 
+static int smblib_unverified_fcc(struct smb_charger *chg)
+{
+	if (!chg->pd_verifed && chg->pd_active == POWER_SUPPLY_PD_PPS_ACTIVE)
+		return PD_UNVERIFED_PPS_CURRENT;
+
+	return PD_UNVERIFED_CURRENT;
+}
+
 static int smblib_ffc_mode_disable(struct votable *votable, void *data,
 				int disable, const char *client)
 {
@@ -907,7 +915,7 @@ set_term:
 	smb5_config_iterm(chg, term, 50);
 
 	rc = vote(chg->fcc_votable, PD_VERIFED_VOTER,
-			disable, PD_UNVERIFED_CURRENT);
+			disable, smblib_unverified_fcc(chg));
 	rc = vote(chg->fv_votable, NON_FFC_VFLOAT_VOTER,
 			disable, chg->non_fcc_batt_profile_fv_uv);
 	rerun_election(chg->fcc_votable);
@@ -7056,7 +7064,7 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 		/*set the fcc to PD_UNVERIFED_CURRENT when pd is not verifed*/
 		if (!chg->pd_verifed) {
 			rc = vote(chg->fcc_votable, PD_VERIFED_VOTER,
-					true, PD_UNVERIFED_CURRENT);
+					true, smblib_unverified_fcc(chg));
 			if (rc < 0)
 				smblib_err(chg, "Couldn't unvote PD_VERIFED_VOTER, rc=%d\n", rc);
 		}

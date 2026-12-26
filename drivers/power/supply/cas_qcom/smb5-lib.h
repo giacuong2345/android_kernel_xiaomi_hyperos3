@@ -155,6 +155,11 @@ enum print_reason {
 #define TYPEC_MEDIUM_CURRENT_UA		1500000
 #define TYPEC_HIGH_CURRENT_UA		3000000
 #define PD_UNVERIFED_CURRENT		6000000
+/*
+ * Third-party PPS source: what the battery profile (soc-fcc-ranges) allows up
+ * to 55% charge. The SOC, voltage, JEITA and thermal limits still apply.
+ */
+#define PD_UNVERIFED_PPS_CURRENT	8000000
 #define FLOAT_CHARGER_UA		1000000
 
 /* used for bq charge pump solution */
