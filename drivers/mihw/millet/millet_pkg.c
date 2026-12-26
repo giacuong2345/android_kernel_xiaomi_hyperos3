@@ -21,7 +21,7 @@
 #include "millet.h"
 
 
-#define MAX_REC_UID 64
+#define MAX_REC_UID 256
 static atomic_t uid_rec[MAX_REC_UID];
 extern int millet_sendmsg(enum MILLET_TYPE type, struct task_struct *t,
 		struct millet_data *data);
