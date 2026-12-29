@@ -10,6 +10,10 @@
 #include <linux/pm_qos.h>
 #include <soc/qcom/cx_ipeak.h>
 
+/* Slowest GPU clock during and shortly after a touch */
+#define KGSL_TOUCH_FLOOR_MHZ	440
+#define KGSL_TOUCH_FLOOR_MS	1000
+
 /*****************************************************************************
  * power flags
  ****************************************************************************/
@@ -183,6 +187,9 @@ struct gpu_cx_ipeak_client {
  * isense_clk_indx - index of isense clock, 0 if no isense
  * isense_clk_on_level - isense clock rate is XO rate below this level.
  * gpu_cx_ipeak_client - CX Ipeak clients used by GPU
+ * @touch_floor_mhz: slowest GPU clock while the screen is in use, 0 to disable
+ * @touch_until: jiffies up to which @touch_floor_mhz applies
+ * @touch_work: raises the GPU clock at the first touch
  */
 
 struct kgsl_pwrctrl {
@@ -201,6 +208,9 @@ struct kgsl_pwrctrl {
 	unsigned int thermal_pwrlevel_floor;
 	unsigned int default_pwrlevel;
 	unsigned int wakeup_maxpwrlevel;
+	unsigned int touch_floor_mhz;
+	unsigned long touch_until;
+	struct work_struct touch_work;
 	unsigned int max_pwrlevel;
 	unsigned int min_pwrlevel;
 	unsigned int num_pwrlevels;
@@ -293,4 +303,5 @@ int kgsl_pwrctrl_set_default_gpu_pwrlevel(struct kgsl_device *device);
 void kgsl_pwrctrl_disable_unused_opp(struct kgsl_device *device,
 		struct device *dev);
 
+void kgsl_pwrctrl_touch(struct kgsl_device *device);
 #endif /* __KGSL_PWRCTRL_H */

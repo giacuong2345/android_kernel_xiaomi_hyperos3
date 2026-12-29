@@ -456,6 +456,8 @@ static void adreno_input_event(struct input_handle *handle, unsigned int type,
 	if (type != EV_ABS)
 		return;
 
+	kgsl_pwrctrl_touch(device);
+
 	/*
 	 * Don't do anything if anything hasn't been rendered since we've been
 	 * here before

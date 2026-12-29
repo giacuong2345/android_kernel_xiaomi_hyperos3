@@ -156,6 +156,23 @@ static void _ab_buslevel_update(struct kgsl_pwrctrl *pwr,
 		*ab = (pwr->bus_percent_ab * max_bw) / 100;
 }
 
+/* Raise the slowest allowed level while the touchscreen is in use */
+static unsigned int _touch_pwrlevel(struct kgsl_pwrctrl *pwr,
+			unsigned int min_pwrlevel, unsigned int max_pwrlevel)
+{
+	unsigned long floor = READ_ONCE(pwr->touch_floor_mhz) * 1000000UL;
+
+	if (!floor || !time_before(jiffies, READ_ONCE(pwr->touch_until)))
+		return min_pwrlevel;
+
+	/* Never go past the thermal and maximum limits */
+	while (min_pwrlevel > max_pwrlevel &&
+			pwr->pwrlevels[min_pwrlevel].gpu_freq < floor)
+		min_pwrlevel--;
+
+	return min_pwrlevel;
+}
+
 /**
  * _adjust_pwrlevel() - Given a requested power level do bounds checking on the
  * constraints and return the nearest possible level
@@ -198,6 +215,8 @@ static unsigned int _adjust_pwrlevel(struct kgsl_pwrctrl *pwr, int level,
 
 	if (popp && (max_pwrlevel < pwr->active_pwrlevel))
 		max_pwrlevel = pwr->active_pwrlevel;
+
+	min_pwrlevel = _touch_pwrlevel(pwr, min_pwrlevel, max_pwrlevel);
 
 	if (level < max_pwrlevel)
 		return max_pwrlevel;
@@ -583,6 +602,40 @@ unsigned int kgsl_pwrctrl_adjust_pwrlevel(struct kgsl_device *device,
 					device->pwrscale.popp_level);
 }
 
+static void kgsl_pwrctrl_touch_work(struct work_struct *work)
+{
+	struct kgsl_pwrctrl *pwr = container_of(work, struct kgsl_pwrctrl,
+						touch_work);
+	struct kgsl_device *device = container_of(pwr, struct kgsl_device,
+						pwrctrl);
+
+	mutex_lock(&device->mutex);
+	kgsl_pwrctrl_pwrlevel_change(device, pwr->active_pwrlevel);
+	mutex_unlock(&device->mutex);
+}
+
+/**
+ * kgsl_pwrctrl_touch() - Note that the touchscreen is being used
+ * @device: Pointer to the kgsl_device struct
+ *
+ * The governor only raises the clock after a few frames have been late.  Keep
+ * the GPU at touch_floor_mhz or above during a touch and for the animations
+ * that follow it.  Called from input event context.
+ */
+void kgsl_pwrctrl_touch(struct kgsl_device *device)
+{
+	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
+	bool idle = !time_before(jiffies, READ_ONCE(pwr->touch_until));
+
+	if (!READ_ONCE(pwr->touch_floor_mhz))
+		return;
+
+	WRITE_ONCE(pwr->touch_until,
+		jiffies + msecs_to_jiffies(KGSL_TOUCH_FLOOR_MS));
+	if (idle)
+		schedule_work(&pwr->touch_work);
+}
+
 /**
  * kgsl_pwrctrl_pwrlevel_change() - Validate and change power levels
  * @device: Pointer to the kgsl_device struct
@@ -893,6 +946,30 @@ static ssize_t min_pwrlevel_store(struct device *dev,
 	kgsl_pwrctrl_min_pwrlevel_set(device, level);
 
 	return count;
+}
+
+static ssize_t touch_floor_mhz_store(struct device *dev,
+				struct device_attribute *attr, const char *buf,
+				size_t count)
+{
+	struct kgsl_device *device = dev_get_drvdata(dev);
+	unsigned int mhz = 0;
+	int ret = kgsl_sysfs_store(buf, &mhz);
+
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(device->pwrctrl.touch_floor_mhz, mhz);
+	return count;
+}
+
+static ssize_t touch_floor_mhz_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct kgsl_device *device = dev_get_drvdata(dev);
+
+	return scnprintf(buf, PAGE_SIZE, "%u\n",
+			device->pwrctrl.touch_floor_mhz);
 }
 
 static ssize_t min_pwrlevel_show(struct device *dev,
@@ -1595,6 +1672,7 @@ static DEVICE_ATTR_RO(gpu_available_frequencies);
 static DEVICE_ATTR_RO(gpu_clock_stats);
 static DEVICE_ATTR_RW(max_pwrlevel);
 static DEVICE_ATTR_RW(min_pwrlevel);
+static DEVICE_ATTR_RW(touch_floor_mhz);
 static DEVICE_ATTR_RW(thermal_pwrlevel);
 static DEVICE_ATTR_RO(num_pwrlevels);
 static DEVICE_ATTR_RW(pmqos_active_latency);
@@ -1623,6 +1701,7 @@ static const struct attribute *pwrctrl_attr_list[] = {
 	&dev_attr_gpu_clock_stats.attr,
 	&dev_attr_max_pwrlevel.attr,
 	&dev_attr_min_pwrlevel.attr,
+	&dev_attr_touch_floor_mhz.attr,
 	&dev_attr_thermal_pwrlevel.attr,
 	&dev_attr_num_pwrlevels.attr,
 	&dev_attr_pmqos_active_latency.attr,
@@ -2290,6 +2369,8 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 
 	pwr->max_pwrlevel = 0;
 	pwr->min_pwrlevel = pwr->num_pwrlevels - 2;
+	pwr->touch_floor_mhz = KGSL_TOUCH_FLOOR_MHZ;
+	INIT_WORK(&pwr->touch_work, kgsl_pwrctrl_touch_work);
 	pwr->thermal_pwrlevel = 0;
 	pwr->thermal_pwrlevel_floor = pwr->min_pwrlevel;
 
