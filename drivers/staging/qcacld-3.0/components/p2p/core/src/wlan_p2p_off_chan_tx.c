@@ -611,7 +611,8 @@ static QDF_STATUS p2p_populate_mac_header(
 		peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
 					    WLAN_P2P_ID);
 	}
-	if (!peer && tx_ctx->rand_mac_tx) {
+	/* montx: any source address may use the vdev's own peer */
+	if (!peer) {
 		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
 							    tx_ctx->vdev_id,
 							    WLAN_P2P_ID);
@@ -736,6 +737,12 @@ static QDF_STATUS p2p_get_frame_info(uint8_t *data_buf, uint32_t length,
 
 	type = P2P_GET_TYPE_FRM_FC(buf[0]);
 	sub_type = P2P_GET_SUBTYPE_FRM_FC(buf[0]);
+	/* montx: the firmware takes data frames on the management path */
+	if (P2P_GET_TYPE_FRM_FC(buf[0]) == 2) {
+		frame_info->type = P2P_FRAME_MGMT;
+		frame_info->sub_type = 0;
+		return QDF_STATUS_SUCCESS;
+	}
 	if (type != P2P_FRAME_MGMT) {
 		p2p_err("just support mgmt frame");
 		return QDF_STATUS_E_FAILURE;
@@ -1028,7 +1035,8 @@ static QDF_STATUS p2p_mgmt_tx(struct tx_action_context *tx_ctx,
 		peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
 					    WLAN_P2P_ID);
 	}
-	if (!peer && tx_ctx->rand_mac_tx) {
+	/* montx: any source address may use the vdev's own peer */
+	if (!peer) {
 		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
 				psoc, tx_ctx->vdev_id, WLAN_P2P_ID);
 		if (vdev) {

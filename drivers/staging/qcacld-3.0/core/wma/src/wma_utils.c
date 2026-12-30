@@ -4557,6 +4557,10 @@ wma_mlme_vdev_notify_down_complete(struct vdev_mlme_obj *vdev_mlme,
 		return QDF_STATUS_SUCCESS;
 	}
 
+	/* a monitor vdev goes down without a response buffer */
+	if (!resp)
+		return QDF_STATUS_SUCCESS;
+
 	wma = cds_get_context(QDF_MODULE_ID_WMA);
 	if (!wma) {
 		WMA_LOGE("%s wma handle is NULL", __func__);

@@ -1411,3 +1411,137 @@ void wlan_hdd_set_mcc_latency(struct hdd_adapter *adapter, int set_value)
 		hdd_info("MCC is not active. Exit w/o setting latency");
 	}
 }
+
+/*
+ * montx: experimental raw frame transmit, for testing whether this radio can
+ * take part in AWDL.  Root only.  Module parameters are serialised by
+ * kernel_param_lock(), which also covers con_mode changes.  Based on
+ * github.com/vcnodev/mosey-edge30-dubai (GPL-2.0).
+ */
+static bool montx_offchan = true;
+module_param(montx_offchan, bool, 0644);
+static uint montx_wait = 500;
+module_param(montx_wait, uint, 0644);
+
+/* "<freq_mhz> <hex 802.11 frame>" */
+static int montx_inject_set(const char *val, const struct kernel_param *kp)
+{
+	struct ieee80211_channel *chan;
+	struct hdd_context *hdd_ctx;
+	struct hdd_adapter *adapter;
+	unsigned int freq;
+	int pos = 0, ret;
+	size_t hl;
+	u64 cookie = 0;
+	u8 *buf;
+
+	if (sscanf(val, "%u %n", &freq, &pos) != 1 || !pos)
+		return -EINVAL;
+	hl = strnlen(val + pos, 4002);
+	while (hl && val[pos + hl - 1] == '\n')
+		hl--;
+	if ((hl & 1) || hl < 48 || hl > 4000)
+		return -EINVAL;
+
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	ret = wlan_hdd_validate_context(hdd_ctx);
+	if (ret)
+		return ret;
+	chan = ieee80211_get_channel(hdd_ctx->wiphy, freq);
+	if (!chan || (chan->flags & (IEEE80211_CHAN_DISABLED |
+				     IEEE80211_CHAN_NO_IR)))
+		return -EINVAL;
+	adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+	if (!adapter)
+		adapter = hdd_get_adapter(hdd_ctx, QDF_MONITOR_MODE);
+	if (!adapter)
+		return -ENODEV;
+	ret = wlan_hdd_validate_vdev_id(adapter->vdev_id);
+	if (ret)
+		return ret;
+
+	buf = kmalloc(hl / 2, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	if (hex2bin(buf, val + pos, hl / 2)) {
+		ret = -EINVAL;
+	} else if (adapter->device_mode == QDF_MONITOR_MODE) {
+		ret = qdf_status_to_os_return(
+			sme_send_mgmt_tx(hdd_ctx->mac_handle,
+					 adapter->vdev_id, buf, hl / 2));
+	} else if (cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE) {
+		/* montx0 has no vdev sync, see montx_sta_set() */
+		ret = __wlan_hdd_mgmt_tx(hdd_ctx->wiphy, &adapter->wdev, chan,
+					 montx_offchan, montx_wait, buf,
+					 hl / 2, false, false, &cookie);
+	} else {
+		struct cfg80211_mgmt_tx_params p = {
+			.chan = chan,
+			.offchan = montx_offchan,
+			.wait = montx_wait,
+			.buf = buf,
+			.len = hl / 2,
+		};
+
+		ret = wlan_hdd_mgmt_tx(hdd_ctx->wiphy, &adapter->wdev, &p,
+				       &cookie);
+	}
+	kfree(buf);
+	return ret;
+}
+
+static const struct kernel_param_ops montx_inject_ops = {
+	.set = montx_inject_set,
+};
+module_param_cb(montx_inject, &montx_inject_ops, NULL, 0200);
+
+/* 1/0: add or remove a station vdev beside the global monitor interface */
+static int montx_sta_set(const char *val, const struct kernel_param *kp)
+{
+	struct hdd_context *hdd_ctx;
+	struct hdd_adapter *mon, *adapter;
+	u8 mac[QDF_MAC_ADDR_SIZE];
+	bool on;
+	int ret;
+
+	ret = kstrtobool(val, &on);
+	if (ret)
+		return ret;
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	ret = wlan_hdd_validate_context(hdd_ctx);
+	if (ret)
+		return ret;
+	if (cds_get_conparam() != QDF_GLOBAL_MONITOR_MODE)
+		return -EINVAL;
+
+	adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+	if (!on) {
+		if (!adapter)
+			return -ENODEV;
+		hdd_stop_adapter(hdd_ctx, adapter);
+		hdd_deinit_adapter(hdd_ctx, adapter, false);
+		hdd_close_adapter(hdd_ctx, adapter, false);
+		return 0;
+	}
+	if (adapter)
+		return -EEXIST;
+	mon = hdd_get_adapter(hdd_ctx, QDF_MONITOR_MODE);
+	if (!mon)
+		return -ENODEV;
+	qdf_mem_copy(mac, mon->mac_addr.bytes, sizeof(mac));
+	mac[4] ^= 0x80;
+	mac[5] ^= 0x01;
+	adapter = hdd_open_adapter(hdd_ctx, QDF_STA_MODE, "montx0", mac,
+				   NET_NAME_UNKNOWN, false);
+	if (!adapter)
+		return -ENOSPC;
+	ret = hdd_start_adapter(adapter);
+	if (ret)
+		hdd_close_adapter(hdd_ctx, adapter, false);
+	return ret;
+}
+
+static const struct kernel_param_ops montx_sta_ops = {
+	.set = montx_sta_set,
+};
+module_param_cb(montx_sta, &montx_sta_ops, NULL, 0200);

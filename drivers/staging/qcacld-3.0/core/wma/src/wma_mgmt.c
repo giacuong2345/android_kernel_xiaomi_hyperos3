@@ -2516,6 +2516,10 @@ wma_mgmt_pktdump_status_map(WMI_MGMT_TX_COMP_STATUS_TYPE status)
 }
 #endif
 
+/* montx: firmware completions by status: ok, discard, inspect, no ack, other */
+static unsigned int montx_done[5];
+module_param_array(montx_done, uint, NULL, 0644);
+
 /**
  * wma_process_mgmt_tx_completion() - process mgmt completion
  * @wma_handle: wma handle
@@ -2545,6 +2549,7 @@ static int wma_process_mgmt_tx_completion(tp_wma_handle wma_handle,
 
 	wma_debug("status: %s wmi_desc_id: %d",
 		  wma_get_status_str(status), desc_id);
+	montx_done[min_t(uint32_t, status, 4)]++;
 
 	pdev = wma_handle->pdev;
 	if (!pdev) {
