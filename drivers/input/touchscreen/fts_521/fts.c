@@ -145,10 +145,11 @@ static int fts_mode_handler(struct fts_ts_info *info, int force);
 static int fts_set_cur_value(int mode, int value);
 
 /*
- * The controller scans at 180 Hz and has a faster mode that the vendor only
- * uses while a game runs. Use it all the time unless this is turned off.
+ * The vendor asks for a faster scan rate while a game runs. This asks for it
+ * all the time. Off by default: on cas the controller reports about 185 times
+ * a second without it and at most 197 with it, not the advertised 240.
  */
-static bool high_scan_rate = true;
+static bool high_scan_rate;
 
 /* Have the touch settings sent to the controller again, e.g. after a reset. */
 static void fts_queue_touchmode_update(struct fts_ts_info *info,
