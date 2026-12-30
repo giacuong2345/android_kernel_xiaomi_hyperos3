@@ -1690,4 +1690,8 @@ struct cdp_ops {
 #endif
 
 };
+/* experimental: monitor vdev beside a connected station, see dp_main.c */
+QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+				uint32_t fp_mgmt, bool on);
+
 #endif

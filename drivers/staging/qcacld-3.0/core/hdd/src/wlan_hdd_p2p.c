@@ -1551,11 +1551,6 @@ module_param_cb(montx_sta, &montx_sta_ops, NULL, 0200);
 static uint montx_fp;
 module_param(montx_fp, uint, 0644);
 
-QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
-				uint32_t fp_mgmt, bool on);
-int montx_set_mon_ch(struct hdd_context *hdd_ctx,
-		     struct ieee80211_channel *chan);
-
 static qdf_runtime_lock_t montx_pm_lock;
 static qdf_wake_lock_t montx_wake_lock;
 

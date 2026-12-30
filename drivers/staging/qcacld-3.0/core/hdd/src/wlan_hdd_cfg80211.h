@@ -731,4 +731,7 @@ bool hdd_is_legacy_connection(struct hdd_adapter *adapter);
 int hdd_set_dynamic_antenna_mode(struct hdd_adapter *adapter,
 				 uint8_t num_rx_chains,
 				 uint8_t num_tx_chains);
+int montx_set_mon_ch(struct hdd_context *hdd_ctx,
+		     struct ieee80211_channel *chan);
+
 #endif
