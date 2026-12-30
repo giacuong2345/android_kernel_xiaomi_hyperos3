@@ -469,6 +469,23 @@ static void dp_mon_filter_set_mon_cmn(struct dp_pdev *pdev,
 	filter->tlv_filter.mo_ctrl_filter = pdev->mo_ctrl_filter;
 	filter->tlv_filter.mo_data_filter = pdev->mo_data_filter;
 	filter->tlv_filter.offset_valid = false;
+
+	/*
+	 * This ring also feeds the station: keep what it receives as it is
+	 * and only add the frames meant for others.
+	 */
+	if (pdev->soc->montx_side) {
+		filter->tlv_filter.enable_fp = 1;
+		filter->tlv_filter.fp_mgmt_filter = pdev->soc->montx_fp_mgmt;
+		filter->tlv_filter.fp_ctrl_filter = FILTER_CTRL_BA_REQ;
+		filter->tlv_filter.fp_data_filter = FILTER_DATA_UCAST |
+						    FILTER_DATA_MCAST |
+						    FILTER_DATA_DATA;
+		filter->tlv_filter.enable_mo = 1;
+		filter->tlv_filter.mo_mgmt_filter = FILTER_MGMT_ALL;
+		filter->tlv_filter.mo_ctrl_filter = 0;
+		filter->tlv_filter.mo_data_filter = FILTER_DATA_ALL;
+	}
 }
 
 /**
@@ -1086,6 +1103,43 @@ QDF_STATUS dp_mon_filter_update(struct dp_pdev *pdev)
 		dp_mon_filter_reset_mon_srng(soc, pdev, mon_srng_type);
 		return QDF_STATUS_E_FAILURE;
 	}
+
+	return status;
+}
+
+/**
+ * dp_mon_filter_montx_restore() - Give the rx buffer ring back to the station
+ * @pdev: DP pdev handle
+ *
+ * dp_mon_filter_update() leaves the shared ring alone when monitor mode ends,
+ * as that is normally followed by a firmware restart.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS dp_mon_filter_montx_restore(struct dp_pdev *pdev)
+{
+	struct dp_mon_filter filter = {0};
+	QDF_STATUS status;
+
+	dp_mon_filter_reset_mon_mode(pdev);
+	dp_mon_filter_set_mon_cmn(pdev, &filter);
+	filter.tlv_filter.fp_mgmt_filter = 0;
+	filter.tlv_filter.enable_mo = 0;
+	filter.tlv_filter.mo_mgmt_filter = 0;
+	filter.tlv_filter.mo_data_filter = 0;
+	status = dp_mon_ht2_rx_ring_cfg(pdev->soc, pdev,
+					DP_MON_FILTER_SRNG_TYPE_RXDMA_BUF,
+					&filter.tlv_filter);
+
+	/* what is left for the status ring, e.g. packet logging */
+	qdf_mem_zero(&filter, sizeof(filter));
+	dp_mon_filter_ht2_setup(pdev->soc, pdev,
+				DP_MON_FILTER_SRNG_TYPE_RXDMA_MONITOR_STATUS,
+				&filter);
+	if (QDF_IS_STATUS_ERROR(dp_mon_ht2_rx_ring_cfg(pdev->soc, pdev,
+			DP_MON_FILTER_SRNG_TYPE_RXDMA_MONITOR_STATUS,
+			&filter.tlv_filter)))
+		status = QDF_STATUS_E_FAILURE;
 
 	return status;
 }

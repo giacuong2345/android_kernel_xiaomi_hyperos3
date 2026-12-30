@@ -1545,3 +1545,140 @@ static const struct kernel_param_ops montx_sta_ops = {
 	.set = montx_sta_set,
 };
 module_param_cb(montx_sta, &montx_sta_ops, NULL, 0200);
+
+#ifdef FEATURE_MONITOR_MODE_SUPPORT
+/* management subtypes to take from frames that pass the station's filter */
+static uint montx_fp;
+module_param(montx_fp, uint, 0644);
+
+QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+				uint32_t fp_mgmt, bool on);
+int montx_set_mon_ch(struct hdd_context *hdd_ctx,
+		     struct ieee80211_channel *chan);
+
+static qdf_runtime_lock_t montx_pm_lock;
+static qdf_wake_lock_t montx_wake_lock;
+
+static void montx_mon_awake(bool on)
+{
+	static bool inited;
+
+	if (!inited) {
+		qdf_runtime_lock_init(&montx_pm_lock);
+		qdf_wake_lock_create(&montx_wake_lock, "montx");
+		inited = true;
+	}
+	if (on) {
+		qdf_wake_lock_acquire(&montx_wake_lock,
+				      WIFI_POWER_EVENT_WAKELOCK_DRIVER_INIT);
+		qdf_runtime_pm_prevent_suspend(&montx_pm_lock);
+	} else {
+		qdf_runtime_pm_allow_suspend(&montx_pm_lock);
+		qdf_wake_lock_release(&montx_wake_lock,
+				      WIFI_POWER_EVENT_WAKELOCK_DRIVER_INIT);
+	}
+}
+
+static void montx_mon_del(struct hdd_context *hdd_ctx,
+			  struct hdd_adapter *mon)
+{
+	dp_montx_side_listen(cds_get_context(QDF_MODULE_ID_SOC),
+			     mon->vdev_id, 0, false);
+	clear_bit(DEVICE_IFACE_OPENED, &mon->event_flags);
+	hdd_stop_adapter(hdd_ctx, mon);
+	hdd_deinit_adapter(hdd_ctx, mon, false);
+	hdd_close_adapter(hdd_ctx, mon, false);
+	montx_mon_awake(false);
+}
+
+static int montx_mon_apply(struct hdd_context *hdd_ctx, unsigned int freq)
+{
+	struct ieee80211_channel *chan = NULL;
+	struct hdd_adapter *sta, *mon;
+	u8 mac[QDF_MAC_ADDR_SIZE];
+	int ret;
+
+	if (cds_get_conparam() != QDF_GLOBAL_MISSION_MODE ||
+	    cds_is_pktcapture_enabled())
+		return -EINVAL;
+
+	mon = hdd_get_adapter(hdd_ctx, QDF_MONITOR_MODE);
+	if (!freq) {
+		if (!mon)
+			return -ENODEV;
+		montx_mon_del(hdd_ctx, mon);
+		return 0;
+	}
+
+	chan = ieee80211_get_channel(hdd_ctx->wiphy, freq);
+	if (!chan || (chan->flags & (IEEE80211_CHAN_DISABLED |
+				     IEEE80211_CHAN_RADAR)))
+		return -EINVAL;
+	if (mon)
+		return montx_set_mon_ch(hdd_ctx, chan);
+
+	sta = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+	if (!sta || wlan_hdd_validate_vdev_id(sta->vdev_id))
+		return -ENODEV;
+	qdf_mem_copy(mac, sta->mac_addr.bytes, sizeof(mac));
+	mac[0] |= 0x02;
+	mac[4] ^= 0x80;
+	mac[5] ^= 0x02;
+	mon = hdd_open_adapter(hdd_ctx, QDF_MONITOR_MODE, "montx1", mac,
+			       NET_NAME_UNKNOWN, false);
+	if (!mon)
+		return -ENOSPC;
+	montx_mon_awake(true);
+	ret = hdd_start_adapter(mon);
+	if (ret) {
+		hdd_deinit_adapter(hdd_ctx, mon, false);
+		hdd_close_adapter(hdd_ctx, mon, false);
+		montx_mon_awake(false);
+		return ret;
+	}
+	/* keeps the idle timer from unloading the firmware */
+	set_bit(DEVICE_IFACE_OPENED, &mon->event_flags);
+
+	ret = hdd_set_mon_rx_cb(mon->dev);
+	if (!ret)
+		ret = montx_set_mon_ch(hdd_ctx, chan);
+	if (!ret)
+		ret = qdf_status_to_os_return(
+			dp_montx_side_listen(cds_get_context(QDF_MODULE_ID_SOC),
+					     mon->vdev_id, montx_fp, true));
+	if (ret)
+		montx_mon_del(hdd_ctx, mon);
+	return ret;
+}
+
+/*
+ * "<freq_mhz>": listen on a channel beside the station, "0": stop.  Needs two
+ * radios (one band each) or the station's own channel to leave it undisturbed.
+ */
+static int montx_mon_set(const char *val, const struct kernel_param *kp)
+{
+	struct osif_psoc_sync *psoc_sync;
+	struct hdd_context *hdd_ctx;
+	unsigned int freq;
+	int ret;
+
+	ret = kstrtouint(val, 10, &freq);
+	if (ret)
+		return ret;
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	ret = wlan_hdd_validate_context(hdd_ctx);
+	if (ret)
+		return ret;
+	ret = osif_psoc_sync_op_start(hdd_ctx->parent_dev, &psoc_sync);
+	if (ret)
+		return ret;
+	ret = montx_mon_apply(hdd_ctx, freq);
+	osif_psoc_sync_op_stop(psoc_sync);
+	return ret;
+}
+
+static const struct kernel_param_ops montx_mon_ops = {
+	.set = montx_mon_set,
+};
+module_param_cb(montx_mon, &montx_mon_ops, NULL, 0200);
+#endif

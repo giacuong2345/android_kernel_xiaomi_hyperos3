@@ -246,6 +246,8 @@ void dp_mon_filter_reset_rx_pkt_log_lite(struct dp_pdev *pdev);
  */
 QDF_STATUS dp_mon_filter_update(struct dp_pdev *pdev);
 
+QDF_STATUS dp_mon_filter_montx_restore(struct dp_pdev *pdev);
+
 /**
  * dp_mon_filter_dealloc() - Deallocate the filter objects to be stored in
  * the radio object.

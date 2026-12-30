@@ -4225,6 +4225,7 @@ static void dp_rxdma_ring_cleanup(struct dp_soc *soc,
 	if (soc->reap_timer_init) {
 		qdf_timer_free(&soc->mon_reap_timer);
 		soc->reap_timer_init = 0;
+		soc->montx_side = false;
 	}
 }
 #else
@@ -7213,6 +7214,68 @@ static QDF_STATUS dp_vdev_set_monitor_mode(struct cdp_soc_t *soc,
 
 	return status;
 }
+
+#if defined(QCA_HOST2FW_RXBUF_RING) && !defined(DISABLE_MON_CONFIG)
+/**
+ * dp_montx_side_listen() - Listen beside a connected station
+ * @soc_hdl: Datapath soc handle
+ * @vdev_id: monitor vdev
+ * @fp_mgmt: management subtypes to take from the frames that pass the filter
+ * @on: start or stop
+ *
+ * The monitor rings are reaped by timer, as they raise no interrupt here.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+				uint32_t fp_mgmt, bool on)
+{
+	struct dp_soc *soc = cdp_soc_t_to_dp_soc(soc_hdl);
+	struct dp_vdev *vdev = dp_get_vdev_from_soc_vdev_id_wifi3(soc,
+								  vdev_id);
+	struct dp_pdev *pdev;
+	QDF_STATUS status;
+
+	if (!vdev || !soc->reap_timer_init ||
+	    soc->wlan_cfg_ctx->rxdma1_enable)
+		return QDF_STATUS_E_FAILURE;
+	pdev = vdev->pdev;
+
+	if (on) {
+		if (soc->montx_side || pdev->monitor_configured)
+			return QDF_STATUS_E_BUSY;
+		soc->montx_fp_mgmt = fp_mgmt;
+		soc->montx_side = true;
+		/* let a running dp_rxdma_err_process() finish */
+		qdf_sleep(20);
+		qdf_timer_mod(&soc->mon_reap_timer, DP_INTR_POLL_TIMER_MS);
+		status = dp_vdev_set_monitor_mode(soc_hdl, vdev_id, false);
+		if (QDF_IS_STATUS_SUCCESS(status))
+			return status;
+	} else if (!soc->montx_side) {
+		return QDF_STATUS_SUCCESS;
+	}
+
+	status = dp_mon_filter_montx_restore(pdev);
+	/* drain what was received under the old filter */
+	qdf_sleep(50);
+	if (pdev->rx_pktlog_mode == DP_RX_PKTLOG_DISABLED)
+		qdf_timer_sync_cancel(&soc->mon_reap_timer);
+	qdf_spin_lock_bh(&pdev->mon_lock);
+	pdev->monitor_vdev = NULL;
+	pdev->monitor_configured = false;
+	qdf_spin_unlock_bh(&pdev->mon_lock);
+	soc->montx_side = false;
+
+	return on ? QDF_STATUS_E_FAILURE : status;
+}
+#else
+QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+				uint32_t fp_mgmt, bool on)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif
 
 /**
  * dp_pdev_set_advance_monitor_filter() - Set DP PDEV monitor filter

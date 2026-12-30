@@ -4857,6 +4857,17 @@ static const struct net_device_ops wlan_drv_ops = {
 	.ndo_set_rx_mode = hdd_set_multicast_list,
 };
 
+static netdev_tx_t montx_side_xmit(struct sk_buff *skb,
+				   struct net_device *dev)
+{
+	kfree_skb(skb);
+	return NETDEV_TX_OK;
+}
+
+static const struct net_device_ops montx_side_ops = {
+	.ndo_start_xmit = montx_side_xmit,
+};
+
 #ifdef FEATURE_MONITOR_MODE_SUPPORT
 /* Monitor mode net_device_ops, doesnot Tx and most of operations. */
 static const struct net_device_ops wlan_mon_drv_ops = {
@@ -5003,6 +5014,15 @@ hdd_alloc_station_adapter(struct hdd_context *hdd_ctx, tSirMacAddr mac_addr,
 		hdd_set_pktcapture_ops(adapter->dev);
 	else
 		hdd_set_station_ops(adapter->dev);
+#ifdef FEATURE_MONITOR_MODE_SUPPORT
+	/* listening beside a station: set up by montx_mon, not by ifup */
+	if (session_type == QDF_MONITOR_MODE &&
+	    cds_get_conparam() == QDF_GLOBAL_MISSION_MODE &&
+	    !wlan_hdd_is_session_type_monitor(session_type)) {
+		hdd_mon_mode_ether_setup(dev);
+		dev->netdev_ops = &montx_side_ops;
+	}
+#endif
 
 	hdd_dev_setup_destructor(dev);
 	dev->ieee80211_ptr = &adapter->wdev;

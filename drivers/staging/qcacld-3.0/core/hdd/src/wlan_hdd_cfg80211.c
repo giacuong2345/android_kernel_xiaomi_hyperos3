@@ -24160,6 +24160,16 @@ static int wlan_hdd_cfg80211_set_mon_ch(struct wiphy *wiphy,
 
 	return errno;
 }
+
+/* caller holds a psoc op, see montx_mon_set() */
+int montx_set_mon_ch(struct hdd_context *hdd_ctx,
+		     struct ieee80211_channel *chan)
+{
+	struct cfg80211_chan_def chandef;
+
+	cfg80211_chandef_create(&chandef, chan, NL80211_CHAN_HT20);
+	return __wlan_hdd_cfg80211_set_mon_ch(hdd_ctx->wiphy, &chandef);
+}
 #endif
 
 #define CNT_DIFF(cur, prev) \

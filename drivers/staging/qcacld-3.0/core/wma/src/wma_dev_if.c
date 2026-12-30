@@ -586,7 +586,8 @@ static QDF_STATUS wma_handle_vdev_detach(tp_wma_handle wma_handle,
 		goto rel_ref;
 	}
 
-	if (cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE)
+	if (cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE ||
+	    iface->type == WMI_VDEV_TYPE_MONITOR)
 		wma_handle_monitor_mode_vdev_detach(wma_handle, vdev_id);
 
 	iface->del_staself_req = del_vdev_req_param;
@@ -2317,6 +2318,8 @@ __wma_handle_vdev_stop_rsp(struct vdev_stop_response *resp_event)
 		return  QDF_STATUS_SUCCESS;
 
 	iface = &wma->interfaces[resp_event->vdev_id];
+	if (iface->type == WMI_VDEV_TYPE_MONITOR)
+		return QDF_STATUS_SUCCESS;
 
 	/* vdev in stopped state, no more waiting for key */
 	iface->is_waiting_for_key = false;
