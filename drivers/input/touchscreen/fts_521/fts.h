@@ -317,7 +317,6 @@ struct fts_ts_info {
 	struct work_struct work;
 	struct work_struct suspend_work;
 	struct work_struct resume_work;
-	struct work_struct cmd_update_work;
 	struct work_struct sleep_work;
 	struct workqueue_struct *event_wq;
 	struct workqueue_struct *irq_wq;

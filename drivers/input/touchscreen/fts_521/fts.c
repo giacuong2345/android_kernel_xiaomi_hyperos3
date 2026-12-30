@@ -143,6 +143,39 @@ static int fts_enable_reg(struct fts_ts_info *info, bool enable);
 static int fts_mode_handler(struct fts_ts_info *info, int force);
 #ifdef CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE
 static int fts_set_cur_value(int mode, int value);
+
+/*
+ * The controller scans at 180 Hz and has a faster mode that the vendor only
+ * uses while a game runs. Use it all the time unless this is turned off.
+ */
+static bool high_scan_rate = true;
+
+/* Have the touch settings sent to the controller again, e.g. after a reset. */
+static void fts_queue_touchmode_update(struct fts_ts_info *info,
+				       unsigned int delay_ms)
+{
+	if (info && info->probe_ok)
+		queue_delayed_work(info->touch_feature_wq,
+				   &info->cmd_update_delay_work,
+				   msecs_to_jiffies(delay_ms));
+}
+
+static int high_scan_rate_set(const char *val, const struct kernel_param *kp)
+{
+	int ret = param_set_bool(val, kp);
+
+	if (!ret)
+		fts_queue_touchmode_update(fts_info, 1);
+	return ret;
+}
+
+static const struct kernel_param_ops high_scan_rate_ops = {
+	.flags = KERNEL_PARAM_OPS_FL_NOARG,
+	.set = high_scan_rate_set,
+	.get = param_get_bool,
+};
+module_param_cb(high_scan_rate, &high_scan_rate_ops, &high_scan_rate, 0644);
+MODULE_PARM_DESC(high_scan_rate, "Use the fast scan rate outside games too");
 #endif
 extern int power_supply_is_system_supplied(void);
 extern void touch_irq_boost(void);
@@ -3945,6 +3978,9 @@ static void fts_error_event_handler(struct fts_ts_info *info,
 				MI_TOUCH_LOGE(1, "%s %s: Cannot restore the device ERROR %08X\n",
 					 tag, __func__, error);
 			}
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+			fts_queue_touchmode_update(info, 100);
+#endif
 		}
 		break;
 	case EVT_TYPE_ERROR_WATCHDOG:
@@ -3958,6 +3994,9 @@ static void fts_error_event_handler(struct fts_ts_info *info,
 				MI_TOUCH_LOGE(1, "%s %s: Cannot reset the device ERROR %08X\n",
 					 tag, __func__, error);
 			}
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+			fts_queue_touchmode_update(info, 100);
+#endif
 		}
 		break;
 
@@ -3986,6 +4025,9 @@ static void fts_controller_ready_event_handler(struct fts_ts_info *info,
 			 "%s %s: Cannot restore the device status ERROR %08X\n",
 			 tag, __func__, error);
 	}
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+	fts_queue_touchmode_update(info, 100);
+#endif
 }
 
 /**
@@ -5753,7 +5795,8 @@ static void fts_update_touchmode_data(void)
 	fts_info->touch_id),  msecs_to_jiffies(500));
 
 	if (ret <= 0) {
-		MI_TOUCH_LOGE(1, "%s %s: wait touch finger up timeout\n", tag, __func__);
+		MI_TOUCH_LOGN(1, "%s %s: finger still down, try again later\n", tag, __func__);
+		fts_queue_touchmode_update(fts_info, 100);
 		return;
 	}
 	mutex_lock(&fts_info->cmd_update_mutex);
@@ -5809,14 +5852,19 @@ static void fts_update_touchmode_data(void)
 			"%s %s: read game:%d, active_mode:%d, up_threshold:%d, landlock:%d, wgh:%d, %d, %d\n",
 			tag, __func__, get_value[0], get_value[1], get_value[2], get_value[3],
 			get_value[4], get_value[5], get_value[6]);
-		/*dynamic scan frequency switch*/
-		if (fts_info->board->support_dsf)
-			fts_switch_dynamic_scan_freq(fts_info->gamemode_enable);
 		fts_update_enter_idle_time();
 		fts_update_grip_mode();
 	} else {
 		logError(1, "%s %s: no update\n", tag, __func__);
 	}
+
+	/*
+	 * Always send the scan rate: a controller reset (every screen on)
+	 * drops it without any of the modes above having changed.
+	 */
+	if (fts_info->board->support_dsf)
+		fts_switch_dynamic_scan_freq(high_scan_rate ||
+					     fts_info->gamemode_enable);
 
 end:
 	mutex_unlock(&fts_info->cmd_update_mutex);
@@ -6027,7 +6075,8 @@ static int fts_reset_mode(int mode)
 
 	MI_TOUCH_LOGN(1, "%s %s: mode:%d\n", tag, __func__, mode);
 
-	queue_work(fts_info->event_wq, &fts_info->cmd_update_work);
+	queue_delayed_work(fts_info->touch_feature_wq, &fts_info->cmd_update_delay_work,
+			   msecs_to_jiffies(1));
 
 	return 0;
 }
@@ -7974,7 +8023,6 @@ static int fts_probe(struct spi_device *client)
 		MI_TOUCH_LOGE(1, "%s %s: Cannot create touch feature work thread\n", tag, __func__);
 		goto ProbeErrorExit_8;
 	}
-	/*INIT_WORK(&info->cmd_update_work, fts_cmd_update_work);*/
 #ifdef CONFIG_TOUCHSCREEN_FOD
 	INIT_WORK(&info->switch_mode_work, fts_switch_mode_work);
 #endif
@@ -8003,6 +8051,10 @@ static int fts_probe(struct spi_device *client)
 			   msecs_to_jiffies(EXP_FN_WORK_DELAY_MS));
 #endif
 	info->probe_ok = true;
+#ifdef CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+	/* leave time for the firmware check, which resets the controller */
+	fts_queue_touchmode_update(info, 10000);
+#endif
 
 	MI_TOUCH_LOGI(1, "%s %s: Probe Finished\n", tag, __func__);
 	return OK;
