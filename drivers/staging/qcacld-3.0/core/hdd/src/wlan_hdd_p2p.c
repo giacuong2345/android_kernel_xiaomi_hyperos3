@@ -1554,10 +1554,14 @@ module_param(montx_fp, uint, 0644);
 static qdf_runtime_lock_t montx_pm_lock;
 static qdf_wake_lock_t montx_wake_lock;
 
-static void montx_mon_awake(bool on)
+/* released from ndo_uninit, as other paths may also remove the interface */
+void montx_mon_awake(bool on)
 {
-	static bool inited;
+	static bool inited, held;
 
+	if (on == held)
+		return;
+	held = on;
 	if (!inited) {
 		qdf_runtime_lock_init(&montx_pm_lock);
 		qdf_wake_lock_create(&montx_wake_lock, "montx");
@@ -1583,7 +1587,6 @@ static void montx_mon_del(struct hdd_context *hdd_ctx,
 	hdd_stop_adapter(hdd_ctx, mon);
 	hdd_deinit_adapter(hdd_ctx, mon, false);
 	hdd_close_adapter(hdd_ctx, mon, false);
-	montx_mon_awake(false);
 }
 
 static int montx_mon_apply(struct hdd_context *hdd_ctx, unsigned int freq)
@@ -1591,6 +1594,7 @@ static int montx_mon_apply(struct hdd_context *hdd_ctx, unsigned int freq)
 	struct ieee80211_channel *chan = NULL;
 	struct hdd_adapter *sta, *mon;
 	u8 mac[QDF_MAC_ADDR_SIZE];
+	QDF_STATUS status;
 	int ret;
 
 	if (cds_get_conparam() != QDF_GLOBAL_MISSION_MODE ||
@@ -1609,8 +1613,17 @@ static int montx_mon_apply(struct hdd_context *hdd_ctx, unsigned int freq)
 	if (!chan || (chan->flags & (IEEE80211_CHAN_DISABLED |
 				     IEEE80211_CHAN_RADAR)))
 		return -EINVAL;
-	if (mon)
-		return montx_set_mon_ch(hdd_ctx, chan);
+	if (mon) {
+		ret = montx_set_mon_ch(hdd_ctx, chan);
+		if (ret)
+			return ret;
+		/* a firmware restart has ended the listening */
+		status = dp_montx_side_listen(
+				cds_get_context(QDF_MODULE_ID_SOC),
+				mon->vdev_id, montx_fp, true);
+		return status == QDF_STATUS_E_BUSY ?
+			0 : qdf_status_to_os_return(status);
+	}
 
 	sta = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
 	if (!sta || wlan_hdd_validate_vdev_id(sta->vdev_id))
@@ -1628,7 +1641,6 @@ static int montx_mon_apply(struct hdd_context *hdd_ctx, unsigned int freq)
 	if (ret) {
 		hdd_deinit_adapter(hdd_ctx, mon, false);
 		hdd_close_adapter(hdd_ctx, mon, false);
-		montx_mon_awake(false);
 		return ret;
 	}
 	/* keeps the idle timer from unloading the firmware */

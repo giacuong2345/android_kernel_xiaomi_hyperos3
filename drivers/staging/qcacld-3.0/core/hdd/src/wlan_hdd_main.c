@@ -4857,6 +4857,12 @@ static const struct net_device_ops wlan_drv_ops = {
 	.ndo_set_rx_mode = hdd_set_multicast_list,
 };
 
+#ifdef FEATURE_MONITOR_MODE_SUPPORT
+static void montx_side_uninit(struct net_device *dev)
+{
+	montx_mon_awake(false);
+}
+
 static netdev_tx_t montx_side_xmit(struct sk_buff *skb,
 				   struct net_device *dev)
 {
@@ -4865,10 +4871,10 @@ static netdev_tx_t montx_side_xmit(struct sk_buff *skb,
 }
 
 static const struct net_device_ops montx_side_ops = {
+	.ndo_uninit = montx_side_uninit,
 	.ndo_start_xmit = montx_side_xmit,
 };
 
-#ifdef FEATURE_MONITOR_MODE_SUPPORT
 /* Monitor mode net_device_ops, doesnot Tx and most of operations. */
 static const struct net_device_ops wlan_mon_drv_ops = {
 	.ndo_open = hdd_mon_open,

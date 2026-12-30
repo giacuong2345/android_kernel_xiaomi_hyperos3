@@ -733,5 +733,6 @@ int hdd_set_dynamic_antenna_mode(struct hdd_adapter *adapter,
 				 uint8_t num_tx_chains);
 int montx_set_mon_ch(struct hdd_context *hdd_ctx,
 		     struct ieee80211_channel *chan);
+void montx_mon_awake(bool on);
 
 #endif
