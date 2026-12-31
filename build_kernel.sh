@@ -92,6 +92,7 @@ mkdir -p "$CCACHE_DIR"
 # ==========================================
 # KernelSU Setup
 # ==========================================
+BAKASU_PIN_SHA=177b01445693d697d8d0bfb03b9a07debbdd9053
 if [ "$ENABLE_KSU" -eq 1 ]; then
     echo "==========================================="
     echo " [*] Initializing KernelSU (BakaSU) Setup"
@@ -99,6 +100,11 @@ if [ "$ENABLE_KSU" -eq 1 ]; then
     echo "[*] Downloading and running BakaSU remote setup script..."
     curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash
     require_component BakaSU drivers/kernelsu/Kconfig
+    # setup.sh always takes the newest commit. Use the one that is known to work
+    # here: with 35365 (e2a78aaa) a banking app reported root on cas, with this
+    # one (35354) it did not. Before any change to the tree, as it is reset.
+    echo " [i] Pinning BakaSU to $BAKASU_PIN_SHA"
+    git -C KernelSU reset -q --hard "$BAKASU_PIN_SHA" || { echo "[!] Error: BakaSU commit not found."; exit 1; }
     echo "[+] KernelSU (BakaSU) setup finished."
 
     # Expose SUSFS getpriority UID filter (present in kernel code but missing
@@ -132,13 +138,6 @@ PYEOF
         fi
     else
         echo "  [!] KernelSU/kernel/Kconfig not found; cannot add PRIORITY_UID_FILTER"
-    fi
-
-    # Pin BakaSU to the single SHA resolved once at workflow start, so all
-    # matrix jobs compile the same version (upstream may move mid-run).
-    if [ -n "${BAKASU_PIN_SHA:-}" ] && [ -d "KernelSU/.git" ]; then
-        echo " [i] Pinning BakaSU to $BAKASU_PIN_SHA"
-        git -C KernelSU reset --hard "$BAKASU_PIN_SHA"
     fi
 
     echo "==========================================="
@@ -185,7 +184,7 @@ echo "[+] Baseband-guard setup finished."
 
 # ==========================================
 # Component versions (KernelSU, NoMount and Baseband-guard follow upstream, so
-# they are only known now). Packed into the zip; the ROM port shows them.
+# they are only known now; BakaSU is pinned above). Packed into the zip; the ROM port shows them.
 # ==========================================
 git_version() { # <dir>
     git -C "$1" log -1 --date=short --format='%h %cd' 2>/dev/null || echo "?"
