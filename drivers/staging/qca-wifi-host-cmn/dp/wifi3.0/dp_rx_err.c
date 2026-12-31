@@ -32,6 +32,7 @@
 #endif
 #include <enet.h>	/* LLC_SNAP_HDR_LEN */
 #include "qdf_net_types.h"
+#include <linux/module.h>
 
 /* Max buffer in invalid peer SG list*/
 #define DP_MAX_INVALID_BUFFERS 10
@@ -2179,6 +2180,10 @@ static void dup_desc_dbg(struct dp_soc *soc,
 			rx_desc);
 }
 
+/* test only: buffers refilled after errors on another mac than the pool's */
+static unsigned int montx_err_fill;
+module_param(montx_err_fill, uint, 0444);
+
 /**
  * dp_rx_err_mpdu_pop() - extract the MSDU's from link descs
  *
@@ -2397,6 +2402,9 @@ dp_rxdma_err_process(struct dp_intr *int_ctx, struct dp_soc *soc,
 			dp_rxdma_srng = &soc->rx_refill_buf_ring[pdev->lmac_id];
 			rx_desc_pool = &soc->rx_desc_buf[pdev->lmac_id];
 		}
+
+		if (mac_id != pdev->lmac_id)
+			montx_err_fill += rx_bufs_used;
 
 		dp_rx_buffers_replenish(soc, mac_id, dp_rxdma_srng,
 			rx_desc_pool, rx_bufs_used, &head, &tail);
