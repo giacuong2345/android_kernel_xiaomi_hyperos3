@@ -3579,6 +3579,9 @@ void cnss_pci_fw_boot_timeout_hdlr(struct cnss_pci_data *pci_priv)
 			       CNSS_REASON_TIMEOUT);
 }
 
+void (*cnss_smmu_fault_hook)(unsigned long iova);
+EXPORT_SYMBOL(cnss_smmu_fault_hook);
+
 static int cnss_pci_smmu_fault_handler(struct iommu_domain *domain,
 				       struct device *dev, unsigned long iova,
 				       int flags, void *handler_token)
@@ -3586,6 +3589,8 @@ static int cnss_pci_smmu_fault_handler(struct iommu_domain *domain,
 	struct cnss_pci_data *pci_priv = handler_token;
 
 	cnss_fatal_err("SMMU fault happened with IOVA 0x%lx\n", iova);
+	if (cnss_smmu_fault_hook)
+		cnss_smmu_fault_hook(iova);
 
 	if (!pci_priv) {
 		cnss_pr_err("pci_priv is NULL\n");

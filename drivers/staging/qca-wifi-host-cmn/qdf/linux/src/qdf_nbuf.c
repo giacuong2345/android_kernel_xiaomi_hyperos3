@@ -47,6 +47,11 @@
 #include <linux/tcp.h>
 #include <linux/if_vlan.h>
 #include <linux/ip.h>
+#include <linux/dma-mapping.h>
+#include <linux/notifier.h>
+#include <linux/sched/clock.h>
+#include <linux/vmalloc.h>
+#include <net/cnss2.h>
 #endif /* FEATURE_TSO */
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
@@ -943,6 +948,191 @@ __qdf_nbuf_unmap(qdf_device_t osdev, struct sk_buff *skb,
 }
 qdf_export_symbol(__qdf_nbuf_unmap);
 
+/*
+ * Test only: remember who mapped and unmapped each page the chip can reach, so
+ * that an SMMU fault can be traced to the code that gave the buffer away.
+ * A buffer about to be unmapped twice is reported and left alone.
+ */
+#define MONTX_DMA_BUCKETS	65536
+#define MONTX_DMA_EVENTS	6
+#define MONTX_DMA_LOCKS		256
+#define MONTX_DMA_REPORTS	20
+
+struct montx_dma_event {
+	void *ip;
+	void *nbuf;
+	u64 time;
+	u32 pfn;
+	u16 len;
+	u8 mapped;
+	u8 cpu;
+};
+
+struct montx_dma_bucket {
+	struct montx_dma_event ev[MONTX_DMA_EVENTS];
+	u32 next;
+};
+
+static struct montx_dma_bucket *montx_dma_table;
+static spinlock_t montx_dma_lock[MONTX_DMA_LOCKS];
+static atomic_t montx_dma_reports = ATOMIC_INIT(0);
+static unsigned long montx_dma_fault;
+static bool montx_dma_fault_shown;
+
+static unsigned int montx_dma_bad;
+module_param(montx_dma_bad, uint, 0444);
+
+/* newest event of a page, or NULL; the bucket's lock is held */
+static struct montx_dma_event *montx_dma_last(struct montx_dma_bucket *b,
+					      u32 pfn)
+{
+	struct montx_dma_event *e;
+	int i;
+
+	for (i = 1; i <= MONTX_DMA_EVENTS; i++) {
+		e = &b->ev[(b->next + MONTX_DMA_EVENTS - i) % MONTX_DMA_EVENTS];
+		if (e->ip && e->pfn == pfn)
+			return e;
+	}
+
+	return NULL;
+}
+
+static void montx_dma_show(u32 pfn)
+{
+	struct montx_dma_bucket *b = &montx_dma_table[pfn % MONTX_DMA_BUCKETS];
+	int i;
+
+	for (i = 1; i <= MONTX_DMA_EVENTS; i++) {
+		struct montx_dma_event e =
+			b->ev[(READ_ONCE(b->next) + MONTX_DMA_EVENTS - i) %
+			      MONTX_DMA_EVENTS];
+
+		if (!e.ip || e.pfn != pfn)
+			continue;
+		pr_err("montx-dma: page %05x %s at %llu us cpu%u len %u buf %px by %pS\n",
+		       pfn, e.mapped ? "mapped" : "unmapped",
+		       div_u64(e.time, 1000), e.cpu, e.len, e.nbuf, e.ip);
+	}
+}
+
+/* Return: false if this unmap must not be done */
+static bool montx_dma_track(struct sk_buff *buf, dma_addr_t paddr, size_t len,
+			    bool map, qdf_dma_dir_t dir, unsigned long ip)
+{
+	u32 pfn = paddr >> 12, end = (paddr + (len ? len - 1 : 0)) >> 12;
+	struct montx_dma_bucket *b;
+	struct montx_dma_event *e;
+	const char *what = NULL;
+	unsigned long flags;
+	spinlock_t *lock;
+	bool skip = false;
+	u32 p;
+
+	if (!montx_dma_table)
+		return true;
+
+	for (p = pfn; p <= end; p++) {
+		b = &montx_dma_table[p % MONTX_DMA_BUCKETS];
+		lock = &montx_dma_lock[p % MONTX_DMA_LOCKS];
+		spin_lock_irqsave(lock, flags);
+		if (!map && p == pfn) {
+			e = montx_dma_last(b, p);
+			if (e && !e->mapped)
+				what = "second unmap";
+			else if (e && e->nbuf != buf)
+				what = "unmap of another buffer";
+			else if (e && ((paddr & 0xfff) + e->len + 0xfff) >> 12 !=
+				 ((paddr & 0xfff) + len + 0xfff) >> 12)
+				what = "unmap of another number of pages";
+			skip = e && dir == QDF_DMA_FROM_DEVICE &&
+			       (!e->mapped || e->nbuf != buf);
+		}
+		if (!skip) {
+			e = &b->ev[b->next];
+			e->ip = (void *)ip;
+			e->nbuf = buf;
+			e->time = local_clock();
+			e->pfn = p;
+			e->len = len;
+			e->mapped = map;
+			e->cpu = raw_smp_processor_id();
+			b->next = (b->next + 1) % MONTX_DMA_EVENTS;
+		}
+		spin_unlock_irqrestore(lock, flags);
+		if (skip)
+			break;
+	}
+
+	if (what) {
+		montx_dma_bad++;
+		if (atomic_inc_return(&montx_dma_reports) <=
+		    MONTX_DMA_REPORTS) {
+			pr_err("montx-dma: %s%s: addr %llx len %zu buf %px dir %d by %pS\n",
+			       what, skip ? " (skipped)" : "",
+			       (unsigned long long)paddr, len, buf, dir,
+			       (void *)ip);
+			montx_dma_show(pfn);
+		}
+	}
+
+	return !skip;
+}
+
+static void montx_dma_show_fault(void)
+{
+	u32 pfn = montx_dma_fault >> 12;
+
+	pr_err("montx-dma: fault at %lx, bad %u\n", montx_dma_fault,
+	       montx_dma_bad);
+	montx_dma_show(pfn);
+	montx_dma_show(pfn - 1);
+	montx_dma_show(pfn + 1);
+	montx_dma_fault_shown = true;
+}
+
+static void montx_dma_on_fault(unsigned long iova)
+{
+	if (montx_dma_fault)
+		return;
+	montx_dma_fault = iova;
+	montx_dma_show_fault();
+}
+
+/* the fault handler may have been stopped halfway */
+static int montx_dma_on_panic(struct notifier_block *nb, unsigned long event,
+			      void *ptr)
+{
+	if (montx_dma_fault && !montx_dma_fault_shown)
+		montx_dma_show_fault();
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block montx_dma_panic_nb = {
+	.notifier_call = montx_dma_on_panic,
+};
+
+static int __init montx_dma_init(void)
+{
+	struct montx_dma_bucket *table;
+	int i;
+
+	for (i = 0; i < MONTX_DMA_LOCKS; i++)
+		spin_lock_init(&montx_dma_lock[i]);
+	table = vzalloc(MONTX_DMA_BUCKETS * sizeof(*table));
+	if (!table)
+		return -ENOMEM;
+	/* the locks and the table are ready before anyone sees the pointer */
+	smp_store_release(&montx_dma_table, table);
+	atomic_notifier_chain_register(&panic_notifier_list,
+				       &montx_dma_panic_nb);
+	cnss_smmu_fault_hook = montx_dma_on_fault;
+	pr_info("montx-dma: ready\n");
+
+	return 0;
+}
+fs_initcall(montx_dma_init);
+
 /**
  * __qdf_nbuf_map_single() - map a single buffer to local bus address space
  * @osdev: OS device
@@ -964,7 +1154,7 @@ __qdf_nbuf_map_single(qdf_device_t osdev, qdf_nbuf_t buf, qdf_dma_dir_t dir)
 }
 qdf_export_symbol(__qdf_nbuf_map_single);
 #else
-QDF_STATUS
+noinline QDF_STATUS
 __qdf_nbuf_map_single(qdf_device_t osdev, qdf_nbuf_t buf, qdf_dma_dir_t dir)
 {
 	qdf_dma_addr_t paddr;
@@ -974,9 +1164,12 @@ __qdf_nbuf_map_single(qdf_device_t osdev, qdf_nbuf_t buf, qdf_dma_dir_t dir)
 		dma_map_single(osdev->dev, buf->data,
 				skb_end_pointer(buf) - buf->data,
 				__qdf_dma_dir_to_os(dir));
-	return dma_mapping_error(osdev->dev, paddr)
-		? QDF_STATUS_E_FAILURE
-		: QDF_STATUS_SUCCESS;
+	if (dma_mapping_error(osdev->dev, paddr))
+		return QDF_STATUS_E_FAILURE;
+	montx_dma_track(buf, paddr, skb_end_pointer(buf) - buf->data, true,
+			dir, _RET_IP_);
+
+	return QDF_STATUS_SUCCESS;
 }
 qdf_export_symbol(__qdf_nbuf_map_single);
 #endif
@@ -994,10 +1187,13 @@ void __qdf_nbuf_unmap_single(qdf_device_t osdev, qdf_nbuf_t buf,
 {
 }
 #else
-void __qdf_nbuf_unmap_single(qdf_device_t osdev, qdf_nbuf_t buf,
+noinline void __qdf_nbuf_unmap_single(qdf_device_t osdev, qdf_nbuf_t buf,
 					qdf_dma_dir_t dir)
 {
-	if (QDF_NBUF_CB_PADDR(buf))
+	if (QDF_NBUF_CB_PADDR(buf) &&
+	    montx_dma_track(buf, QDF_NBUF_CB_PADDR(buf),
+			    skb_end_pointer(buf) - buf->data, false, dir,
+			    _RET_IP_))
 		dma_unmap_single(osdev->dev, QDF_NBUF_CB_PADDR(buf),
 			skb_end_pointer(buf) - buf->data,
 			__qdf_dma_dir_to_os(dir));
@@ -3740,7 +3936,7 @@ QDF_STATUS __qdf_nbuf_map_nbytes_single(
 }
 qdf_export_symbol(__qdf_nbuf_map_nbytes_single);
 #else
-QDF_STATUS __qdf_nbuf_map_nbytes_single(
+noinline QDF_STATUS __qdf_nbuf_map_nbytes_single(
 		qdf_device_t osdev, struct sk_buff *buf,
 		 qdf_dma_dir_t dir, int nbytes)
 {
@@ -3750,8 +3946,11 @@ QDF_STATUS __qdf_nbuf_map_nbytes_single(
 	QDF_NBUF_CB_PADDR(buf) = paddr =
 		dma_map_single(osdev->dev, buf->data,
 			nbytes, __qdf_dma_dir_to_os(dir));
-	return dma_mapping_error(osdev->dev, paddr) ?
-		QDF_STATUS_E_FAULT : QDF_STATUS_SUCCESS;
+	if (dma_mapping_error(osdev->dev, paddr))
+		return QDF_STATUS_E_FAULT;
+	montx_dma_track(buf, paddr, nbytes, true, dir, _RET_IP_);
+
+	return QDF_STATUS_SUCCESS;
 }
 qdf_export_symbol(__qdf_nbuf_map_nbytes_single);
 #endif
@@ -3773,7 +3972,7 @@ __qdf_nbuf_unmap_nbytes_single(
 qdf_export_symbol(__qdf_nbuf_unmap_nbytes_single);
 
 #else
-void
+noinline void
 __qdf_nbuf_unmap_nbytes_single(
 	qdf_device_t osdev, struct sk_buff *buf, qdf_dma_dir_t dir, int nbytes)
 {
@@ -3781,8 +3980,10 @@ __qdf_nbuf_unmap_nbytes_single(
 		qdf_err("ERROR: NBUF mapped physical address is NULL");
 		return;
 	}
-	dma_unmap_single(osdev->dev, QDF_NBUF_CB_PADDR(buf),
-			nbytes, __qdf_dma_dir_to_os(dir));
+	if (montx_dma_track(buf, QDF_NBUF_CB_PADDR(buf), nbytes, false, dir,
+			    _RET_IP_))
+		dma_unmap_single(osdev->dev, QDF_NBUF_CB_PADDR(buf),
+				 nbytes, __qdf_dma_dir_to_os(dir));
 }
 qdf_export_symbol(__qdf_nbuf_unmap_nbytes_single);
 #endif

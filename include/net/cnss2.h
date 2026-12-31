@@ -263,4 +263,7 @@ extern int cnss_set_pcie_gen_speed(struct device *dev, u8 pcie_gen_speed);
 extern int cnss_pci_get_reg_dump(struct device *dev, uint8_t *buffer,
 				 uint32_t len);
 
+/* test only: told about an SMMU fault before anything else is done */
+extern void (*cnss_smmu_fault_hook)(unsigned long iova);
+
 #endif /* _NET_CNSS2_H */
