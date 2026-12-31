@@ -114,6 +114,8 @@ dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
 	 */
 	if (srng_type == DP_MON_FILTER_SRNG_TYPE_RXDMA_MONITOR_STATUS)
 		dp_is_hw_dbs_enable(soc, &max_mac_rings);
+	if (soc->montx_side)
+		max_mac_rings = wlan_cfg_get_num_mac_rings(pdev->wlan_cfg_ctx);
 
 	QDF_TRACE(QDF_MODULE_ID_MON_FILTER, QDF_TRACE_LEVEL_INFO,
 			FL("srng type %d Max_mac_rings %d "),
@@ -130,6 +132,13 @@ dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
 		int lmac_id = dp_get_lmac_id_for_pdev_id(soc, mac_id, pdev->pdev_id);
 		int hal_ring_type, ring_buf_size;
 		hal_ring_handle_t hal_ring_hdl;
+
+		/*
+		 * The station's radio must not collect frames meant for
+		 * others: nothing reaps them in time and it would stall.
+		 */
+		if (soc->montx_side && lmac_id != soc->montx_mac)
+			continue;
 
 		switch (srng_type) {
 		case DP_MON_FILTER_SRNG_TYPE_RXDMA_BUF:
@@ -484,7 +493,8 @@ static void dp_mon_filter_set_mon_cmn(struct dp_pdev *pdev,
 		filter->tlv_filter.enable_mo = 1;
 		filter->tlv_filter.mo_mgmt_filter = FILTER_MGMT_ALL;
 		filter->tlv_filter.mo_ctrl_filter = 0;
-		filter->tlv_filter.mo_data_filter = FILTER_DATA_ALL;
+		filter->tlv_filter.mo_data_filter =
+			pdev->soc->montx_mgmt_only ? 0 : FILTER_DATA_ALL;
 	}
 }
 

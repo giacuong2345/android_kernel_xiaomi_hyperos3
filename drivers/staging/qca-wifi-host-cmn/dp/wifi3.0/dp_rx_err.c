@@ -2341,7 +2341,7 @@ dp_rxdma_err_process(struct dp_intr *int_ctx, struct dp_soc *soc,
 		return 0;
 
 	/* the monitor reap timer owns this ring while listening */
-	if (soc->montx_side)
+	if (soc->montx_side && mac_id == soc->montx_mac)
 		return 0;
 
 	err_dst_srng = soc->rxdma_err_dst_ring[mac_id].hal_srng;

@@ -1692,6 +1692,7 @@ struct cdp_ops {
 };
 /* experimental: monitor vdev beside a connected station, see dp_main.c */
 QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
-				uint32_t fp_mgmt, bool on);
+				uint8_t mac_id, uint32_t fp_mgmt,
+				bool mgmt_only, bool on);
 
 #endif

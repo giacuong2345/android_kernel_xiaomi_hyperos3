@@ -7220,7 +7220,9 @@ static QDF_STATUS dp_vdev_set_monitor_mode(struct cdp_soc_t *soc,
  * dp_montx_side_listen() - Listen beside a connected station
  * @soc_hdl: Datapath soc handle
  * @vdev_id: monitor vdev
+ * @mac_id: the radio that vdev is on
  * @fp_mgmt: management subtypes to take from the frames that pass the filter
+ * @mgmt_only: leave out data frames meant for others
  * @on: start or stop
  *
  * The monitor rings are reaped by timer, as they raise no interrupt here.
@@ -7228,7 +7230,8 @@ static QDF_STATUS dp_vdev_set_monitor_mode(struct cdp_soc_t *soc,
  * Return: QDF_STATUS
  */
 QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
-				uint32_t fp_mgmt, bool on)
+				uint8_t mac_id, uint32_t fp_mgmt,
+				bool mgmt_only, bool on)
 {
 	struct dp_soc *soc = cdp_soc_t_to_dp_soc(soc_hdl);
 	struct dp_vdev *vdev = dp_get_vdev_from_soc_vdev_id_wifi3(soc,
@@ -7244,7 +7247,11 @@ QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	if (on) {
 		if (soc->montx_side || pdev->monitor_configured)
 			return QDF_STATUS_E_BUSY;
+		if (mac_id >= wlan_cfg_get_num_mac_rings(pdev->wlan_cfg_ctx))
+			return QDF_STATUS_E_INVAL;
 		soc->montx_fp_mgmt = fp_mgmt;
+		soc->montx_mgmt_only = mgmt_only;
+		soc->montx_mac = mac_id;
 		soc->montx_side = true;
 		/* let a running dp_rxdma_err_process() finish */
 		qdf_sleep(20);
@@ -7271,7 +7278,8 @@ QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 }
 #else
 QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
-				uint32_t fp_mgmt, bool on)
+				uint8_t mac_id, uint32_t fp_mgmt,
+				bool mgmt_only, bool on)
 {
 	return QDF_STATUS_E_NOSUPPORT;
 }

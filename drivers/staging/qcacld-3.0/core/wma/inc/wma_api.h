@@ -821,4 +821,12 @@ QDF_STATUS wma_vdev_self_peer_create(struct vdev_mlme_obj *vdev_mlme);
  */
 void wma_cleanup_vdev(struct wlan_objmgr_vdev *vdev);
 
+/**
+ * wma_montx_get_mac() - the radio a started vdev is on (experimental)
+ * @vdev_id: vdev id
+ *
+ * Return: mac id, or 0xff if there is none
+ */
+uint8_t wma_montx_get_mac(uint8_t vdev_id);
+
 #endif /* WMA_API_H */

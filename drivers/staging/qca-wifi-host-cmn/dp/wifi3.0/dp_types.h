@@ -1307,6 +1307,9 @@ struct dp_soc {
 	/* a monitor vdev shares the rx rings with a connected station */
 	bool montx_side;
 	uint32_t montx_fp_mgmt;
+	/* the radio the monitor vdev is on, the other one is left alone */
+	uint8_t montx_mac;
+	bool montx_mgmt_only;
 	qdf_timer_t lmac_reap_timer;
 	uint8_t lmac_timer_init;
 	qdf_timer_t int_timer;

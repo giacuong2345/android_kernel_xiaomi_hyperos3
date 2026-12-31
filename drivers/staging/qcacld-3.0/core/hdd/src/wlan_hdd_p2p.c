@@ -30,6 +30,7 @@
 #include <wlan_hdd_hostapd.h>
 #include <net/cfg80211.h>
 #include "sme_api.h"
+#include "wma_api.h"
 #include "sme_qos_api.h"
 #include "wlan_hdd_p2p.h"
 #include "sap_api.h"
@@ -1550,6 +1551,9 @@ module_param_cb(montx_sta, &montx_sta_ops, NULL, 0200);
 /* management subtypes to take from frames that pass the station's filter */
 static uint montx_fp;
 module_param(montx_fp, uint, 0644);
+/* narrows a problem down. 1: start the vdev only, 2: no data frames */
+static uint montx_stage;
+module_param(montx_stage, uint, 0644);
 
 static qdf_runtime_lock_t montx_pm_lock;
 static qdf_wake_lock_t montx_wake_lock;
@@ -1582,19 +1586,42 @@ static void montx_mon_del(struct hdd_context *hdd_ctx,
 			  struct hdd_adapter *mon)
 {
 	dp_montx_side_listen(cds_get_context(QDF_MODULE_ID_SOC),
-			     mon->vdev_id, 0, false);
+			     mon->vdev_id, 0, 0, false, false);
 	clear_bit(DEVICE_IFACE_OPENED, &mon->event_flags);
 	hdd_stop_adapter(hdd_ctx, mon);
 	hdd_deinit_adapter(hdd_ctx, mon, false);
 	hdd_close_adapter(hdd_ctx, mon, false);
 }
 
+static int montx_mon_listen(struct hdd_adapter *mon, struct hdd_adapter *sta,
+			    unsigned int freq, unsigned int sta_freq)
+{
+	uint8_t mac = wma_montx_get_mac(mon->vdev_id);
+	uint8_t sta_mac = 0xff;
+
+	if (sta_freq)
+		sta_mac = wma_montx_get_mac(sta->vdev_id);
+	pr_info("wlan: montx: listen %u MHz mac %u, station %u MHz mac %u, stage %u\n",
+		freq, mac, sta_freq, sta_mac, montx_stage);
+	/* one radio on two channels: the station would lose its traffic */
+	if (sta_freq && sta_freq != freq && sta_mac == mac)
+		return -EBUSY;
+	if (montx_stage == 1)
+		return 0;
+
+	return qdf_status_to_os_return(
+		dp_montx_side_listen(cds_get_context(QDF_MODULE_ID_SOC),
+				     mon->vdev_id, mac, montx_fp,
+				     montx_stage == 2, true));
+}
+
 static int montx_mon_apply(struct hdd_context *hdd_ctx, unsigned int freq)
 {
 	struct ieee80211_channel *chan = NULL;
 	struct hdd_adapter *sta, *mon;
+	struct hdd_station_ctx *sta_ctx;
 	u8 mac[QDF_MAC_ADDR_SIZE];
-	QDF_STATUS status;
+	unsigned int sta_freq = 0;
 	int ret;
 
 	if (cds_get_conparam() != QDF_GLOBAL_MISSION_MODE ||
@@ -1613,21 +1640,29 @@ static int montx_mon_apply(struct hdd_context *hdd_ctx, unsigned int freq)
 	if (!chan || (chan->flags & (IEEE80211_CHAN_DISABLED |
 				     IEEE80211_CHAN_RADAR)))
 		return -EINVAL;
-	if (mon) {
-		ret = montx_set_mon_ch(hdd_ctx, chan);
-		if (ret)
-			return ret;
-		/* a firmware restart has ended the listening */
-		status = dp_montx_side_listen(
-				cds_get_context(QDF_MODULE_ID_SOC),
-				mon->vdev_id, montx_fp, true);
-		return status == QDF_STATUS_E_BUSY ?
-			0 : qdf_status_to_os_return(status);
-	}
 
 	sta = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
 	if (!sta || wlan_hdd_validate_vdev_id(sta->vdev_id))
 		return -ENODEV;
+	sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(sta);
+	if (hdd_conn_is_connected(sta_ctx))
+		sta_freq = sta_ctx->conn_info.chan_freq;
+	/* there is one radio per band */
+	if (sta_freq && sta_freq != freq &&
+	    WLAN_REG_IS_24GHZ_CH_FREQ(sta_freq) ==
+	    WLAN_REG_IS_24GHZ_CH_FREQ(freq))
+		return -EBUSY;
+
+	if (mon) {
+		/* the new channel may be on the other radio */
+		dp_montx_side_listen(cds_get_context(QDF_MODULE_ID_SOC),
+				     mon->vdev_id, 0, 0, false, false);
+		ret = montx_set_mon_ch(hdd_ctx, chan);
+		if (!ret)
+			ret = montx_mon_listen(mon, sta, freq, sta_freq);
+		return ret;
+	}
+
 	qdf_mem_copy(mac, sta->mac_addr.bytes, sizeof(mac));
 	mac[0] |= 0x02;
 	mac[4] ^= 0x80;
@@ -1650,9 +1685,7 @@ static int montx_mon_apply(struct hdd_context *hdd_ctx, unsigned int freq)
 	if (!ret)
 		ret = montx_set_mon_ch(hdd_ctx, chan);
 	if (!ret)
-		ret = qdf_status_to_os_return(
-			dp_montx_side_listen(cds_get_context(QDF_MODULE_ID_SOC),
-					     mon->vdev_id, montx_fp, true));
+		ret = montx_mon_listen(mon, sta, freq, sta_freq);
 	if (ret)
 		montx_mon_del(hdd_ctx, mon);
 	return ret;
