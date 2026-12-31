@@ -7252,6 +7252,8 @@ QDF_STATUS dp_montx_side_listen(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 		soc->montx_fp_mgmt = fp_mgmt;
 		soc->montx_mgmt_only = mgmt_only;
 		soc->montx_mac = mac_id;
+		pdev->mon_last_linkdesc_paddr = 0;
+		pdev->mon_last_buf_cookie = DP_RX_DESC_COOKIE_MAX + 1;
 		soc->montx_side = true;
 		/* let a running dp_rxdma_err_process() finish */
 		qdf_sleep(20);

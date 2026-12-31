@@ -2275,11 +2275,18 @@ dp_rx_err_mpdu_pop(struct dp_soc *soc, uint32_t mac_id,
 						continue;
 					}
 
-					dp_ipa_handle_rx_buf_smmu_mapping(soc,
-									  msdu,
-									  false);
-					qdf_nbuf_unmap_single(soc->osdev, msdu,
-						QDF_DMA_FROM_DEVICE);
+					/*
+					 * dp_rx_mon_mpdu_pop() may have looked
+					 * at this one and left it here.
+					 */
+					if (!rx_desc->unmapped) {
+						dp_ipa_handle_rx_buf_smmu_mapping(
+							soc, msdu, false);
+						qdf_nbuf_unmap_single(
+							soc->osdev, msdu,
+							QDF_DMA_FROM_DEVICE);
+						rx_desc->unmapped = 1;
+					}
 
 					QDF_TRACE(QDF_MODULE_ID_DP,
 						QDF_TRACE_LEVEL_DEBUG,

@@ -28,6 +28,7 @@
 #include "dp_rx_mon.h"
 #include "wlan_cfg.h"
 #include "dp_internal.h"
+#include "dp_ipa.h"
 
 /* The maxinum buffer length allocated for radio tap */
 #define MAX_MONITOR_HEADER (512)
@@ -349,6 +350,9 @@ dp_rx_mon_mpdu_pop(struct dp_soc *soc, uint32_t mac_id,
 			}
 
 			if (rx_desc->unmapped == 0) {
+				if (!soc->wlan_cfg_ctx->rxdma1_enable)
+					dp_ipa_handle_rx_buf_smmu_mapping(
+							soc, msdu, false);
 				qdf_nbuf_unmap_single(soc->osdev, msdu,
 						      QDF_DMA_FROM_DEVICE);
 				rx_desc->unmapped = 1;
@@ -459,6 +463,9 @@ dp_rx_mon_mpdu_pop(struct dp_soc *soc, uint32_t mac_id,
 
 			rx_buf_size = rx_pkt_offset + l2_hdr_offset
 					+ frag_len;
+			/* one buffer cannot hold more than this */
+			if (rx_buf_size > RX_DATA_BUFFER_SIZE)
+				rx_buf_size = RX_DATA_BUFFER_SIZE;
 
 			qdf_nbuf_set_pktlen(msdu, rx_buf_size);
 #if 0
@@ -1166,6 +1173,14 @@ void dp_rx_mon_dest_process(struct dp_soc *soc, uint32_t mac_id, uint32_t quota)
 		if (qdf_likely((head_msdu) && (tail_msdu))) {
 			rx_mon_stats->dest_mpdu_done++;
 			dp_rx_mon_deliver(soc, mac_id, head_msdu, tail_msdu);
+		} else {
+			/* the rest of the MPDU was dropped */
+			while (head_msdu) {
+				qdf_nbuf_t next = qdf_nbuf_next(head_msdu);
+
+				qdf_nbuf_free(head_msdu);
+				head_msdu = next;
+			}
 		}
 
 		rxdma_dst_ring_desc = hal_srng_dst_get_next(hal_soc,
