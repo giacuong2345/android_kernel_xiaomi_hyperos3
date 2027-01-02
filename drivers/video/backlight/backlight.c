@@ -105,10 +105,16 @@ static void backlight_generate_event(struct backlight_device *bd,
 {
 	char *envp[2];
 
+	/*
+	 * Android writes the brightness on every frame of a fade. A uevent for
+	 * each write wakes ueventd, system_server and several vendor services
+	 * that have no use for it; those that follow the brightness poll the
+	 * attributes, which are notified below.
+	 */
+	if (reason == BACKLIGHT_UPDATE_SYSFS)
+		goto notify;
+
 	switch (reason) {
-	case BACKLIGHT_UPDATE_SYSFS:
-		envp[0] = "SOURCE=sysfs";
-		break;
 	case BACKLIGHT_UPDATE_HOTKEY:
 		envp[0] = "SOURCE=hotkey";
 		break;
@@ -118,6 +124,7 @@ static void backlight_generate_event(struct backlight_device *bd,
 	}
 	envp[1] = NULL;
 	kobject_uevent_env(&bd->dev.kobj, KOBJ_CHANGE, envp);
+notify:
 	sysfs_notify(&bd->dev.kobj, NULL, "actual_brightness");
 	sysfs_notify(&bd->dev.kobj, NULL, "brightness");
 }
@@ -308,7 +315,6 @@ static ssize_t brightness_clone_store(struct device *dev,
 	int rc;
 	struct backlight_device *bd = to_backlight_device(dev);
 	unsigned long brightness;
-	char *envp[2];
 
 	rc = kstrtoul(buf, 0, &brightness);
 	if (rc)
@@ -317,9 +323,6 @@ static ssize_t brightness_clone_store(struct device *dev,
 	bd->props.brightness_clone_backup = brightness;
 	bd->props.brightness_clone = brightness;
 
-	envp[0] = "SOURCE=sysfs";
-	envp[1] = NULL;
-	kobject_uevent_env(&bd->dev.kobj, KOBJ_CHANGE, envp);
 	sysfs_notify(&bd->dev.kobj, NULL, "brightness_clone");
 
 	return count;
